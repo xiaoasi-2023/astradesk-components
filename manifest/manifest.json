@@ -1,16 +1,17 @@
 {
   "schema": 1,
-  "updatedAt": "2026-07-29",
+  "updatedAt": "2026-07-30",
   "publisher": "AstraDesk",
-  "notes": "Lean captcha-solver source package. Install requires Python 3.10+ and setup_venv.bat on first run. Cloak browser binary is downloaded via official cloakbrowser.",
+  "notes": "Default captcha-solver package is FULL (includes Windows .venv). No system Python required to start :8877 if venv is intact. Cloak browser binary still uses official cloakbrowser download. Lean zip remains available as optional fallback for advanced users.",
   "components": [
     {
       "id": "captcha-solver",
       "name": "Grok 浏览器服务",
-      "description": "本机 captcha-solver（cloakbrowser HTTP，默认 :8877）。Grok 全浏览器注册依赖此服务。",
+      "description": "本机 captcha-solver（cloakbrowser HTTP，默认 :8877）。默认分发完整包（含 .venv），一般无需系统 Python。",
       "kind": "local-http-service",
       "platforms": ["windows-x64"],
-      "version": "1.0.0",
+      "version": "1.1.0-full",
+      "packageType": "full",
       "installDir": "components/captcha-solver",
       "entry": {
         "type": "python-uvicorn",
@@ -23,6 +24,34 @@
         }
       },
       "artifact": {
+        "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.1.0/captcha-solver-win-x64-1.1.0-full.zip",
+        "sha256": "45eec3d7987c378cbdd1758bf372f40fb52e7149dabb341dab8285af0586dee6",
+        "size": 57079786,
+        "format": "zip"
+      },
+      "integrity": {
+        "requireServerPy": true,
+        "requireVenvPython": true,
+        "venvPythonRel": ".venv/Scripts/python.exe"
+      },
+      "postInstall": {
+        "needsVenv": false,
+        "includesVenv": true,
+        "setupHint": "完整包已含 .venv。若检测缺少虚拟环境，可再运行 setup_venv.bat（需本机 Python 3.10+）。"
+      },
+      "requires": [],
+      "optional": false
+    },
+    {
+      "id": "captcha-solver-lean",
+      "name": "Grok 浏览器服务（瘦包）",
+      "description": "仅源码、不含 .venv。体积小，但需要本机 Python 3.10+ 运行 setup_venv.bat。",
+      "kind": "local-http-service",
+      "platforms": ["windows-x64"],
+      "version": "1.0.0",
+      "packageType": "lean",
+      "installDir": "components/captcha-solver",
+      "artifact": {
         "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.0.0/captcha-solver-win-x64-1.0.0.zip",
         "sha256": "e22c7e1821e618ed8e6ea162e6df473a98db544820cdec71a56a7fe05e2ed3f2",
         "size": 110489,
@@ -30,10 +59,12 @@
       },
       "postInstall": {
         "needsVenv": true,
-        "setupHint": "在组件目录运行 setup_venv.bat（需 Python 3.10+），或等待后续内嵌 Python 方案。"
+        "includesVenv": false,
+        "setupHint": "在组件目录运行 setup_venv.bat（需 Python 3.10+）。"
       },
       "requires": [],
-      "optional": false
+      "optional": true,
+      "note": "默认请用 captcha-solver 完整包；瘦包仅作备用。"
     },
     {
       "id": "cloak-runtime",
@@ -49,6 +80,9 @@
         "type": "cloakbrowser-ensure-binary"
       },
       "artifact": null,
+      "integrity": {
+        "requireChromeExe": true
+      },
       "requires": ["captcha-solver"],
       "optional": false,
       "note": "不通过本仓分发二进制；由 AstraDesk InstallCloakRuntime → cloakbrowser.ensure_binary() 官方下载。"
