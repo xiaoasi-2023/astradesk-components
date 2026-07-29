@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "updatedAt": "2026-07-29",
+  "publisher": "AstraDesk",
+  "notes": "Lean captcha-solver source package. Install requires Python 3.10+ and setup_venv.bat on first run. Cloak browser binary is downloaded via official cloakbrowser.",
+  "components": [
+    {
+      "id": "captcha-solver",
+      "name": "Grok 浏览器服务",
+      "description": "本机 captcha-solver（cloakbrowser HTTP，默认 :8877）。Grok 全浏览器注册依赖此服务。",
+      "kind": "local-http-service",
+      "platforms": ["windows-x64"],
+      "version": "1.0.0",
+      "installDir": "components/captcha-solver",
+      "entry": {
+        "type": "python-uvicorn",
+        "module": "server:app",
+        "host": "127.0.0.1",
+        "port": 8877,
+        "health": "http://127.0.0.1:8877/health",
+        "env": {
+          "SOLVER_ALLOW_PRIVATE": "1"
+        }
+      },
+      "artifact": {
+        "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.0.0/captcha-solver-win-x64-1.0.0.zip",
+        "sha256": "e22c7e1821e618ed8e6ea162e6df473a98db544820cdec71a56a7fe05e2ed3f2",
+        "size": 110489,
+        "format": "zip"
+      },
+      "postInstall": {
+        "needsVenv": true,
+        "setupHint": "在组件目录运行 setup_venv.bat（需 Python 3.10+），或等待后续内嵌 Python 方案。"
+      },
+      "requires": [],
+      "optional": false
+    },
+    {
+      "id": "cloak-runtime",
+      "name": "Cloak 运行时",
+      "description": "cloakbrowser 使用的 Chromium 运行时。非常驻服务；注册时由 captcha-solver 按会话拉起。",
+      "kind": "browser-runtime",
+      "platforms": ["windows-x64", "linux-x64", "darwin-arm64", "darwin-x64"],
+      "version": "vendor",
+      "installMode": "vendor-official",
+      "installDir": null,
+      "cacheDefault": "~/.cloakbrowser",
+      "entry": {
+        "type": "cloakbrowser-ensure-binary"
+      },
+      "artifact": null,
+      "requires": ["captcha-solver"],
+      "optional": false,
+      "note": "不通过本仓分发二进制；由 AstraDesk InstallCloakRuntime → cloakbrowser.ensure_binary() 官方下载。"
+    }
+  ]
+}
