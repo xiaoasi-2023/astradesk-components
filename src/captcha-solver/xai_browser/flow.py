@@ -283,8 +283,11 @@ async def _fill_verification_code(page: Any, code: str) -> bool:
     return False
 
 
-async def _wait_for_profile_form(page: Any, timeout_s: float = 30) -> None:
+async def _wait_for_profile_form(page: Any, timeout_s: float = 30, *, retry_submit: bool = False) -> None:
     deadline = asyncio.get_running_loop().time() + timeout_s
+    next_submit_at = asyncio.get_running_loop().time() + 1.0
+    submit_attempts = 0
+    last_submit_diagnostic = "none"
     last_body = ""
     while asyncio.get_running_loop().time() < deadline:
         if await _first_visible(page, ('input[name="givenName"]', 'input[autocomplete="given-name"]')):
@@ -292,10 +295,24 @@ async def _wait_for_profile_form(page: Any, timeout_s: float = 30) -> None:
         last_body = await _body_text(page)
         if re.search(r"验证码.*(无效|错误|过期)|invalid.*code|expired.*code", last_body, re.I):
             raise XaiBrowserFlowError(last_body[:300], stage="verify_email")
+        now = asyncio.get_running_loop().time()
+        if retry_submit and now >= next_submit_at:
+            next_submit_at = now + 2.0
+            submit_attempts += 1
+            try:
+                clicked = await _click_submit(
+                    page,
+                    ("确认邮箱", "验证邮箱", "Confirm email", "Verify email", "继续", "Continue", "提交", "Submit"),
+                )
+                last_submit_diagnostic = f"attempt={submit_attempts},clicked={str(clicked).lower()}"
+            except Exception as exc:
+                last_submit_diagnostic = f"attempt={submit_attempts},error={type(exc).__name__}"
+            print(f"[xai_browser] verify_email_submit {last_submit_diagnostic}", flush=True)
         await _pause(page, 250)
     detail = re.sub(r"\s+", " ", last_body).strip()[:240]
     raise XaiBrowserFlowError(
-        f"邮箱验证码提交后未进入资料页 (url={page.url}){': ' + detail if detail else ''}",
+        f"邮箱验证码提交后未进入资料页 (url={page.url}, submit_attempts={submit_attempts}, "
+        f"last_submit={last_submit_diagnostic}){': ' + detail if detail else ''}",
         stage="verify_email",
         retryable=True,
     )
@@ -307,7 +324,7 @@ async def _confirm_email_submission_if_needed(page: Any) -> bool:
     for attempt in range(20):
         if await _first_visible(page, profile_selectors):
             return False
-        if attempt >= 4 and await _click_any(page, confirm_names):
+        if attempt >= 4 and await _click_submit(page, confirm_names):
             return True
         await _pause(page, 250)
     return False
@@ -320,9 +337,8 @@ async def verify_email(session_id: str, email: str, code: str) -> dict[str, Any]
         page = current.page
         if not await _fill_verification_code(page, code):
             raise XaiBrowserFlowError("未找到邮箱验证码输入框", stage="verify_email")
-        await _confirm_email_submission_if_needed(page)
         try:
-            await _wait_for_profile_form(page)
+            await _wait_for_profile_form(page, retry_submit=True)
         except Exception:
             try:
                 await page.screenshot(path=f"/tmp/xai-verify-{current.session_id}.png", full_page=True)
@@ -542,13 +558,27 @@ async def _click_device_consent(page: Any) -> tuple[str, str]:
         "拒绝", "取消", "不允许", "拒否", "キャンセル", "거부", "취소",
         "ablehnen", "abbrechen", "verweigern", "refuser", "annuler",
         "rechazar", "cancelar", "denegar", "rifiuta", "annulla", "nega",
+        "nicht zulassen", "nicht erlauben", "nicht genehmigen",
+        "ne pas autoriser", "ne pas permettre", "no autorizar", "no permitir",
+        "non consentire", "non autorizzare",
     )
     click_errors: list[str] = []
     fallback_controls: list[tuple[Any, str]] = []
     selectors = (
-        'form[action*="/oauth2/device/consent"] button[type="submit"]',
-        'form[action*="/oauth2/device/consent"] input[type="submit"]',
+        'form button, form input[type="submit"], main button, main input[type="submit"]',
     )
+
+    async def click_control(control: Any) -> tuple[str, str]:
+        try:
+            await control.click(timeout=2_000)
+            return "clicked", ""
+        except Exception as click_error:
+            try:
+                await control.click(timeout=2_000, force=True)
+                return "force_clicked", type(click_error).__name__
+            except Exception as force_error:
+                return "", f"{type(click_error).__name__}/{type(force_error).__name__}"
+
     for selector in selectors:
         try:
             controls = page.locator(selector)
@@ -570,11 +600,11 @@ async def _click_device_consent(page: Any) -> tuple[str, str]:
                 if any(marker in label.lower() for marker in deny_markers):
                     continue
                 if any(marker in label.lower() for marker in allow_markers):
-                    try:
-                        await control.click(timeout=2_000)
-                        return f"consent_form:{label or index}", "clicked"
-                    except Exception as exc:
-                        click_errors.append(f"form[{index}]={type(exc).__name__}")
+                    click_method, click_error = await click_control(control)
+                    if click_method:
+                        suffix = ":force" if click_method == "force_clicked" else ""
+                        return f"consent_form:{label or index}{suffix}", click_method
+                    click_errors.append(f"form[{index}]={click_error}")
                 else:
                     fallback_controls.append((control, label or str(index)))
         except Exception as exc:
@@ -584,21 +614,57 @@ async def _click_device_consent(page: Any) -> tuple[str, str]:
     # non-deny candidate in the consent form.
     if len(fallback_controls) == 1:
         control, label = fallback_controls[0]
-        try:
-            await control.click(timeout=2_000)
-            return f"consent_form_fallback:{label}", "clicked"
-        except Exception as exc:
-            click_errors.append(f"form_fallback={type(exc).__name__}")
+        click_method, click_error = await click_control(control)
+        if click_method:
+            suffix = ":force" if click_method == "force_clicked" else ""
+            return f"consent_form_fallback:{label}{suffix}", click_method
+        click_errors.append(f"form_fallback={click_error}")
 
     for name in ("Allow", "Authorize", "Approve", "Confirm", "允许", "授权", "同意", "确认"):
         try:
             button = page.get_by_role("button", name=name, exact=True)
             if await button.count() and await button.first.is_visible():
-                await button.first.click(timeout=2_000)
-                return f"button:{name}", "clicked"
+                click_method, click_error = await click_control(button.first)
+                if click_method:
+                    suffix = ":force" if click_method == "force_clicked" else ""
+                    return f"button:{name}{suffix}", click_method
+                click_errors.append(f"button:{name}={click_error}")
         except Exception as exc:
             click_errors.append(f"button:{name}={type(exc).__name__}")
     return "", ";".join(click_errors[-3:]) or "allow_control_not_found"
+
+
+async def _submit_device_code(page: Any, user_code: str) -> tuple[bool, str]:
+    field = await _first_visible(
+        page,
+        (
+            'input[name="user_code"]',
+            'input[autocomplete="one-time-code"]',
+            'input[inputmode="text"]',
+        ),
+    )
+    if field is None:
+        return False, "code_input_not_visible"
+
+    value = ""
+    try:
+        value = str(await field.input_value() or "")
+    except Exception:
+        pass
+    if user_code.replace("-", "") not in value.replace("-", ""):
+        try:
+            await field.fill("")
+            await field.press_sequentially(user_code)
+        except Exception as exc:
+            return False, f"code_fill={type(exc).__name__}"
+
+    if await _click_any(page, ("Continue", "Next", "Submit", "Verify", "继续", "下一步", "提交", "验证")):
+        return True, "button"
+    try:
+        await field.press("Enter")
+        return True, "enter"
+    except Exception as exc:
+        return False, f"submit_control_not_found;enter={type(exc).__name__}"
 
 
 def _device_authorization_outcome(url: str, body: str) -> tuple[str, str]:
@@ -619,6 +685,14 @@ def _device_authorization_outcome(url: str, body: str) -> tuple[str, str]:
             "拒绝访问",
             "授权已拒绝",
             "未获授权",
+            "zugriff verweigert",
+            "autorisierung abgelehnt",
+            "accès refusé",
+            "autorisation refusée",
+            "acceso denegado",
+            "autorización denegada",
+            "accesso negato",
+            "autorizzazione negata",
         )
     ):
         return "failed", "device_verify_failed:access_denied"
@@ -649,22 +723,12 @@ async def authorize_device(
     async with current.lock:
         target = _allowed_url(verification_url, stage="device_consent")
         await current.page.goto(target, wait_until="domcontentloaded", timeout=60_000)
-        code_input = current.page.locator(
-            'input[name="user_code"], input[autocomplete="one-time-code"], input[inputmode="text"]'
-        )
-        if await code_input.count() and await code_input.first.is_visible():
-            field = code_input.first
-            value = ""
-            try:
-                value = await field.input_value()
-            except Exception:
-                pass
-            if user_code.replace("-", "") not in value.replace("-", ""):
-                await field.fill("")
-                await field.press_sequentially(user_code)
-            await _click_any(current.page, ("Continue", "Next", "Submit", "Verify", "继续", "下一步", "提交", "验证"))
 
         deadline = asyncio.get_running_loop().time() + max(15.0, float(timeout_s))
+        last_code_submit_at: float | None = None
+        code_submit_attempts = 0
+        last_code_diagnostic = "none"
+        device_page_reload_attempts = 0
         last_consent_click_at: float | None = None
         consent_attempts = 0
         cookie_attempts = 0
@@ -701,6 +765,34 @@ async def authorize_device(
             if any(marker in body for marker in ("continue with email", "sign in with email", "使用邮箱登录")):
                 reason = "login_required_session_lost"
                 break
+            now = asyncio.get_running_loop().time()
+            on_device_code_page = parsed.path.rstrip("/") == "/oauth2/device"
+            if on_device_code_page:
+                if last_code_submit_at is None or now - last_code_submit_at >= 2.0:
+                    last_code_submit_at = now
+                    code_submit_attempts += 1
+                    submitted, submit_result = await _submit_device_code(current.page, user_code)
+                    last_code_diagnostic = (
+                        f"attempt={code_submit_attempts},submitted={str(submitted).lower()},result={submit_result}"
+                    )
+                    print(f"[xai_browser] device_code {last_code_diagnostic}", flush=True)
+                    if submitted:
+                        await current.page.wait_for_timeout(700)
+                        continue
+                    if (
+                        submit_result == "code_input_not_visible"
+                        and last_consent_click_at is not None
+                        and now - last_consent_click_at >= 5.0
+                        and device_page_reload_attempts < 2
+                    ):
+                        device_page_reload_attempts += 1
+                        await current.page.goto(target, wait_until="domcontentloaded", timeout=60_000)
+                        last_code_submit_at = None
+                        print(
+                            f"[xai_browser] device_code reload={device_page_reload_attempts} after_consent=true",
+                            flush=True,
+                        )
+                        continue
             if cookie_attempts < 2 and await _click_any(
                 current.page,
                 ("Reject all", "Reject All", "Accept all", "Accept All", "全部拒绝", "拒绝全部"),
@@ -710,7 +802,6 @@ async def authorize_device(
             on_consent_page = "/oauth2/device/consent" in parsed.path or any(
                 marker in body for marker in ("authorize grok", "allow access", "wants to access", "授权 grok", "请求访问")
             )
-            now = asyncio.get_running_loop().time()
             if on_consent_page:
                 if last_consent_click_at is None or now - last_consent_click_at >= 2.0:
                     last_consent_click_at = now
@@ -747,7 +838,9 @@ async def authorize_device(
             await current.page.wait_for_timeout(700)
         raise XaiBrowserFlowError(
             f"xAI browser device authorization failed: {reason or 'confirmation_timeout'} "
-            f"(consent_attempts={consent_attempts}, last_click={last_click_diagnostic})",
+            f"(code_attempts={code_submit_attempts}, last_code={last_code_diagnostic}, "
+            f"device_reloads={device_page_reload_attempts}, "
+            f"consent_attempts={consent_attempts}, last_click={last_click_diagnostic})",
             stage="approve",
             retryable=reason in {"", "challenge_required", "rate_limited"},
         )

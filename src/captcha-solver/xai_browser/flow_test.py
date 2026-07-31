@@ -82,6 +82,48 @@ class FakeLocator:
         return self.page.body
 
 
+class FakeConsentControl:
+    def __init__(self, page, label, *, unstable=False):
+        self.page = page
+        self.label = label
+        self.unstable = unstable
+
+    async def is_visible(self):
+        return True
+
+    async def get_attribute(self, _attribute):
+        return None
+
+    async def inner_text(self, **_kwargs):
+        return self.label
+
+    async def click(self, **_kwargs):
+        if self.unstable and not _kwargs.get("force"):
+            raise ElementNotStableError("control rerendered")
+        self._finish_click()
+
+    def _finish_click(self):
+        self.page.clicks.append(self.label)
+        if self.label == "Zulassen":
+            self.page.url = "https://accounts.x.ai/oauth2/device/done"
+            self.page.body = "Device has been authorized"
+
+
+class FakeConsentControlList:
+    def __init__(self, controls):
+        self.controls = controls
+
+    async def count(self):
+        return len(self.controls)
+
+    def nth(self, index):
+        return self.controls[index]
+
+
+class ElementNotStableError(RuntimeError):
+    pass
+
+
 class FakeDevicePage:
     def __init__(
         self,
@@ -120,6 +162,24 @@ class FakeDevicePage:
     def locator(self, selector):
         if selector == "body":
             return FakeLocator(self, body=True)
+        return FakeLocator(self)
+
+
+class FakeLocalizedConsentPage(FakeDevicePage):
+    def __init__(self, clock, *, unstable_allow=False):
+        super().__init__(clock)
+        self.unstable_allow = unstable_allow
+
+    def locator(self, selector):
+        if selector == "body":
+            return FakeLocator(self, body=True)
+        if selector.startswith("form button"):
+            return FakeConsentControlList(
+                [
+                    FakeConsentControl(self, "Nicht zulassen"),
+                    FakeConsentControl(self, "Zulassen", unstable=self.unstable_allow),
+                ]
+            )
         return FakeLocator(self)
 
 
@@ -186,6 +246,37 @@ class XaiBrowserFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["reason"], "confirmed")
         self.assertEqual(page.allow_clicks, 2)
 
+    async def test_device_code_submit_retries_when_first_click_does_not_change_page(self):
+        clock = FakeClock()
+        page = FakeDevicePage(clock)
+        page.url = "https://accounts.x.ai/oauth2/device"
+        page.body = "Enter the code displayed on your device"
+        self._add_session(page)
+        submit_attempts = 0
+
+        async def submit_code(_page, _user_code):
+            nonlocal submit_attempts
+            submit_attempts += 1
+            if submit_attempts == 2:
+                page.url = "https://accounts.x.ai/oauth2/device/consent"
+                page.body = "Authorize Grok. Grok wants to access your account."
+            return True, "button"
+
+        with (
+            patch.object(flow.asyncio, "get_running_loop", return_value=clock),
+            patch.object(flow, "_submit_device_code", side_effect=submit_code) as submit_device_code,
+        ):
+            result = await flow.authorize_device(
+                "test-session",
+                verification_url="https://accounts.x.ai/oauth2/device",
+                user_code="ABCD-EFGH",
+                timeout_s=15,
+            )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(submit_device_code.await_count, 2)
+        self.assertEqual(page.allow_clicks, 1)
+
     async def test_device_consent_never_clicks_deny_when_allow_is_also_visible(self):
         clock = FakeClock()
         page = FakeDevicePage(clock)
@@ -202,6 +293,40 @@ class XaiBrowserFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(page.allow_clicks, 1)
         self.assertNotIn("Deny", page.clicks)
+
+    async def test_device_consent_supports_untyped_localized_buttons_without_clicking_deny(self):
+        clock = FakeClock()
+        page = FakeLocalizedConsentPage(clock)
+        self._add_session(page)
+
+        with patch.object(flow.asyncio, "get_running_loop", return_value=clock):
+            result = await flow.authorize_device(
+                "test-session",
+                verification_url="https://accounts.x.ai/oauth2/device/consent",
+                user_code="ABCD-EFGH",
+                timeout_s=15,
+            )
+
+        self.assertTrue(result["ok"])
+        self.assertIn("Zulassen", page.clicks)
+        self.assertNotIn("Nicht zulassen", page.clicks)
+
+    async def test_device_consent_falls_back_to_force_click_when_control_is_unstable(self):
+        clock = FakeClock()
+        page = FakeLocalizedConsentPage(clock, unstable_allow=True)
+        self._add_session(page)
+
+        with patch.object(flow.asyncio, "get_running_loop", return_value=clock):
+            result = await flow.authorize_device(
+                "test-session",
+                verification_url="https://accounts.x.ai/oauth2/device/consent",
+                user_code="ABCD-EFGH",
+                timeout_s=15,
+            )
+
+        self.assertTrue(result["ok"])
+        self.assertIn("Zulassen", page.clicks)
+        self.assertNotIn("Nicht zulassen", page.clicks)
 
     async def test_persistent_cookie_banner_does_not_starve_consent_click(self):
         clock = FakeClock()
@@ -283,22 +408,20 @@ class XaiBrowserFlowTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(flow, "_fill_verification_code", AsyncMock(return_value=True)) as fill_code,
-            patch.object(flow, "_confirm_email_submission_if_needed", AsyncMock(return_value=True)) as confirm_email,
             patch.object(flow, "_wait_for_profile_form", AsyncMock()) as wait_profile,
         ):
             result = await flow.verify_email("test-session", "person@example.com", "ABC-123")
 
         self.assertTrue(result["ok"])
         fill_code.assert_awaited_once_with(page, "ABC-123")
-        confirm_email.assert_awaited_once_with(page)
-        wait_profile.assert_awaited_once_with(page)
+        wait_profile.assert_awaited_once_with(page, retry_submit=True)
 
     async def test_confirm_email_waits_for_auto_submit_then_clicks_real_button(self):
         page = FakePage()
 
         with (
             patch.object(flow, "_first_visible", AsyncMock(return_value=None)),
-            patch.object(flow, "_click_any", AsyncMock(return_value=True)) as click_any,
+            patch.object(flow, "_click_submit", AsyncMock(return_value=True)) as click_submit,
             patch.object(flow, "_pause", AsyncMock()) as pause,
         ):
             clicked = await flow._confirm_email_submission_if_needed(page)
@@ -306,22 +429,54 @@ class XaiBrowserFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(clicked)
         self.assertEqual(pause.await_count, 4)
         self.assertEqual(
-            click_any.await_args.args[1],
+            click_submit.await_args.args[1],
             ("确认邮箱", "验证邮箱", "Confirm email", "Verify email"),
         )
+
+    async def test_wait_for_profile_retries_email_confirmation_until_profile_appears(self):
+        clock = FakeClock()
+        page = FakePage()
+        submit_attempts = 0
+        profile_ready = False
+
+        async def first_visible(_page, selectors):
+            if profile_ready and 'input[name="givenName"]' in selectors:
+                return FakeField()
+            return None
+
+        async def click_submit(_page, _names):
+            nonlocal submit_attempts, profile_ready
+            submit_attempts += 1
+            if submit_attempts == 2:
+                profile_ready = True
+            return True
+
+        async def pause(_page, milliseconds):
+            clock.advance(milliseconds)
+
+        with (
+            patch.object(flow.asyncio, "get_running_loop", return_value=clock),
+            patch.object(flow, "_first_visible", side_effect=first_visible),
+            patch.object(flow, "_body_text", AsyncMock(return_value="验证您的邮箱")),
+            patch.object(flow, "_click_submit", side_effect=click_submit) as submit,
+            patch.object(flow, "_pause", side_effect=pause),
+        ):
+            await flow._wait_for_profile_form(page, timeout_s=15, retry_submit=True)
+
+        self.assertEqual(submit.await_count, 2)
 
     async def test_confirm_email_does_not_click_after_profile_appears(self):
         page = FakePage()
 
         with (
             patch.object(flow, "_first_visible", AsyncMock(return_value=FakeField())),
-            patch.object(flow, "_click_any", AsyncMock()) as click_any,
+            patch.object(flow, "_click_submit", AsyncMock()) as click_submit,
             patch.object(flow, "_pause", AsyncMock()) as pause,
         ):
             clicked = await flow._confirm_email_submission_if_needed(page)
 
         self.assertFalse(clicked)
-        click_any.assert_not_awaited()
+        click_submit.assert_not_awaited()
         pause.assert_not_awaited()
 
     async def test_signup_fills_ui_and_returns_browser_sso(self):
