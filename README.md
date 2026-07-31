@@ -15,6 +15,23 @@ AstraDesk 可选运行时组件仓库。主程序保持精简；Grok 全浏览�
 - Cloak 浏览器本体仍走官方 `cloakbrowser.ensure_binary()`（约 500MB+，不进本仓）。
 - **不要**用 git commit 提交 zip / `.venv`；只挂 **Release 附件**。
 
+## 源码真源
+
+`src/captcha-solver/` 是 captcha-solver 的唯一发布源码，必须由 Git 跟踪。
+
+```text
+src/captcha-solver/
+  server.py
+  requirements.txt
+  xai_browser/flow.py
+  ...
+```
+
+- 不要直接修改 `%APPDATA%/kirox/components/captcha-solver`；该目录只是安装结果。
+- 不要把 `build/` 当源码；该目录只是打包 staging，随时可以删除重建。
+- `dist/`、zip、`.venv` 继续忽略，避免把大型二进制运行环境提交到 Git。
+- 修复必须先落到 `src/captcha-solver`，本机验证时再同步到安装目录。
+
 ## 稳定入口
 
 ```text
@@ -51,6 +68,10 @@ pwsh -File scripts/pack-captcha-solver.ps1
 ```
 
 产出在 `dist/`（已被 gitignore，仅作 Release 上传）。
+
+两个脚本默认且仅从 tracked 的 `src/captcha-solver` 读取源码。完整包还要求
+`src/captcha-solver/.venv/Scripts/python.exe`；`.venv` 由本机
+`src/captcha-solver/setup_venv.bat` 创建，但不会进入 Git。
 
 ## 发布 Release（完整包）
 

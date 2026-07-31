@@ -11,13 +11,9 @@ VERSION = "1.1.0-full"
 NAME = f"captcha-solver-win-x64-{VERSION}"
 
 REPO = Path(__file__).resolve().parents[1]
-SRC_CANDIDATES = [
-    REPO.parent / "kiro_desk" / "third_party" / "captcha-solver",
-    REPO.parent / "kiro_desk" / "captcha-solver",
-]
-SRC = next((p for p in SRC_CANDIDATES if (p / "server.py").is_file()), None)
-if SRC is None:
-    raise SystemExit("captcha-solver source with server.py not found")
+SRC = REPO / "src" / "captcha-solver"
+if not (SRC / "server.py").is_file():
+    raise SystemExit(f"tracked captcha-solver source with server.py not found: {SRC}")
 
 STAGE = REPO / "build" / NAME
 DIST = REPO / "dist"
@@ -58,7 +54,10 @@ def main() -> None:
     )
     py = STAGE / ".venv" / "Scripts" / "python.exe"
     if not py.is_file():
-        raise SystemExit(f"missing venv python: {py}")
+        raise SystemExit(
+            "missing Windows venv in tracked source worktree (the .venv directory is gitignored). "
+            f"Create {SRC / '.venv'} with setup_venv.bat before packing"
+        )
     print(f"[pack-full] copy_done_s={time.time() - t0:.1f} has_venv_python=True")
 
     if ZIP_PATH.exists():

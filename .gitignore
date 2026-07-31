@@ -1,3 +1,4 @@
+# Generated staging trees and release artifacts. Source lives under src/.
 build/
 dist/
 *.zip
@@ -5,4 +6,5 @@ dist/
 Thumbs.db
 __pycache__/
 *.pyc
+# Local Python runtimes are reproducible build inputs, not source.
 .venv/

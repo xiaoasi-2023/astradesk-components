@@ -1,8 +1,8 @@
 # Pack lean captcha-solver zip for GitHub Release (no .venv).
 # Usage (from this repo root):
 #   pwsh -File scripts/pack-captcha-solver.ps1
-# Optional:
-#   pwsh -File scripts/pack-captcha-solver.ps1 -Source "D:\path\to\captcha-solver" -Version "1.0.1"
+# Optional source override is intended only for diagnostics. Releases should use
+# the tracked src/captcha-solver tree.
 
 param(
   [string]$Source = "",
@@ -13,20 +13,10 @@ param(
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $Source) {
-  $candidates = @(
-    (Join-Path $RepoRoot "..\kiro_desk\third_party\captcha-solver"),
-    (Join-Path $RepoRoot "..\kiro_desk\captcha-solver")
-  )
-  foreach ($c in $candidates) {
-    $resolved = [System.IO.Path]::GetFullPath($c)
-    if (Test-Path (Join-Path $resolved "server.py")) {
-      $Source = $resolved
-      break
-    }
-  }
+  $Source = Join-Path $RepoRoot "src\captcha-solver"
 }
 if (-not $Source -or -not (Test-Path (Join-Path $Source "server.py"))) {
-  throw "captcha-solver source not found (need server.py). Pass -Source."
+  throw "tracked captcha-solver source not found (need src/captcha-solver/server.py)."
 }
 
 $Name = "captcha-solver-$OsArch-$Version"
