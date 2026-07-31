@@ -51,8 +51,8 @@ https://github.com/xiaoasi-2023/astradesk-components/releases/latest/download/ma
 ## 附件命名
 
 ```text
-captcha-solver-win-x64-1.1.0-full.zip      # 默认
-captcha-solver-win-x64-1.1.0-full.zip.sha256
+captcha-solver-win-x64-1.1.1-full.zip      # 当前默认
+captcha-solver-win-x64-1.1.1-full.zip.sha256
 captcha-solver-win-x64-1.0.0.zip           # 瘦包备用
 manifest.json
 ```
@@ -79,12 +79,12 @@ pwsh -File scripts/pack-captcha-solver.ps1
 cd astradesk-components
 Copy-Item manifest\manifest.json dist\manifest.json -Force
 
-gh release create v1.1.0 `
-  dist/captcha-solver-win-x64-1.1.0-full.zip `
-  dist/captcha-solver-win-x64-1.1.0-full.zip.sha256 `
+gh release create v1.1.1 `
+  dist/captcha-solver-win-x64-1.1.1-full.zip `
+  dist/captcha-solver-win-x64-1.1.1-full.zip.sha256 `
   dist/manifest.json `
-  --title "components v1.1.0 (full venv)" `
-  --notes "Default full captcha-solver with .venv; no system Python required to start :8877"
+  --title "组件 v1.1.1（完整运行环境）" `
+  --notes "发布 captcha-solver 1.1.1 完整包"
 ```
 
 若已有 `v1.0.0` 瘦包 Release，可保留；`latest` 指向新 tag 后主程序会跟 full 包。
