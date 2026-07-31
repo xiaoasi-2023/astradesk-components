@@ -530,6 +530,77 @@ async def _click_any(page: Any, names: tuple[str, ...]) -> bool:
     return False
 
 
+async def _click_device_consent(page: Any) -> tuple[str, str]:
+    allow_markers = (
+        "allow", "authorize", "approve", "confirm", "permit", "grant",
+        "允许", "授权", "同意", "确认", "許可", "承認", "허용", "승인", "확인",
+        "zulassen", "genehmigen", "bestätigen", "autoriser", "approuver",
+        "permettre", "permitir", "autorizar", "aprobar", "consenti", "autorizza",
+    )
+    deny_markers = (
+        "deny", "reject", "cancel", "decline", "refuse",
+        "拒绝", "取消", "不允许", "拒否", "キャンセル", "거부", "취소",
+        "ablehnen", "abbrechen", "verweigern", "refuser", "annuler",
+        "rechazar", "cancelar", "denegar", "rifiuta", "annulla", "nega",
+    )
+    click_errors: list[str] = []
+    fallback_controls: list[tuple[Any, str]] = []
+    selectors = (
+        'form[action*="/oauth2/device/consent"] button[type="submit"]',
+        'form[action*="/oauth2/device/consent"] input[type="submit"]',
+    )
+    for selector in selectors:
+        try:
+            controls = page.locator(selector)
+            for index in range(await controls.count()):
+                control = controls.nth(index)
+                if not await control.is_visible():
+                    continue
+                values: list[str] = []
+                for attribute in ("value", "aria-label"):
+                    try:
+                        values.append(str(await control.get_attribute(attribute) or "").strip())
+                    except Exception:
+                        pass
+                try:
+                    values.insert(0, str(await control.inner_text(timeout=1_000) or "").strip())
+                except Exception:
+                    pass
+                label = " ".join(value for value in values if value)
+                if any(marker in label.lower() for marker in deny_markers):
+                    continue
+                if any(marker in label.lower() for marker in allow_markers):
+                    try:
+                        await control.click(timeout=2_000)
+                        return f"consent_form:{label or index}", "clicked"
+                    except Exception as exc:
+                        click_errors.append(f"form[{index}]={type(exc).__name__}")
+                else:
+                    fallback_controls.append((control, label or str(index)))
+        except Exception as exc:
+            click_errors.append(f"form_lookup={type(exc).__name__}")
+
+    # An unlabeled/translated submit is safe only when it is the sole
+    # non-deny candidate in the consent form.
+    if len(fallback_controls) == 1:
+        control, label = fallback_controls[0]
+        try:
+            await control.click(timeout=2_000)
+            return f"consent_form_fallback:{label}", "clicked"
+        except Exception as exc:
+            click_errors.append(f"form_fallback={type(exc).__name__}")
+
+    for name in ("Allow", "Authorize", "Approve", "Confirm", "允许", "授权", "同意", "确认"):
+        try:
+            button = page.get_by_role("button", name=name, exact=True)
+            if await button.count() and await button.first.is_visible():
+                await button.first.click(timeout=2_000)
+                return f"button:{name}", "clicked"
+        except Exception as exc:
+            click_errors.append(f"button:{name}={type(exc).__name__}")
+    return "", ";".join(click_errors[-3:]) or "allow_control_not_found"
+
+
 def _device_authorization_outcome(url: str, body: str) -> tuple[str, str]:
     """Classify the device result without treating a denied done page as success."""
     parsed = urlparse(url)
@@ -594,7 +665,10 @@ async def authorize_device(
             await _click_any(current.page, ("Continue", "Next", "Submit", "Verify", "继续", "下一步", "提交", "验证"))
 
         deadline = asyncio.get_running_loop().time() + max(15.0, float(timeout_s))
-        consent_clicked = False
+        last_consent_click_at: float | None = None
+        consent_attempts = 0
+        cookie_attempts = 0
+        last_click_diagnostic = "none"
         reason = ""
         while asyncio.get_running_loop().time() < deadline:
             url = current.page.url
@@ -627,30 +701,53 @@ async def authorize_device(
             if any(marker in body for marker in ("continue with email", "sign in with email", "使用邮箱登录")):
                 reason = "login_required_session_lost"
                 break
-            if await _click_any(current.page, ("Reject all", "Reject All", "Accept all", "Accept All", "全部拒绝", "拒绝全部")):
-                await current.page.wait_for_timeout(400)
-                continue
-            if "/oauth2/device/consent" in parsed.path or any(
-                marker in body for marker in ("authorize grok", "allow access", "wants to access", "授权 grok", "请求访问")
-            ):
-                if not consent_clicked and await _click_any(
-                    current.page,
-                    ("Allow", "Authorize", "Approve", "Continue", "允许", "授权", "同意", "继续"),
-                ):
-                    consent_clicked = True
-                    await current.page.wait_for_timeout(900)
-                    continue
-                await current.page.wait_for_timeout(500)
-                continue
-            if await _click_any(
+            if cookie_attempts < 2 and await _click_any(
                 current.page,
-                ("Allow", "Authorize", "Approve", "Confirm", "Continue", "允许", "授权", "确认", "继续"),
+                ("Reject all", "Reject All", "Accept all", "Accept All", "全部拒绝", "拒绝全部"),
             ):
-                await current.page.wait_for_timeout(800)
+                cookie_attempts += 1
+                await current.page.wait_for_timeout(400)
+            on_consent_page = "/oauth2/device/consent" in parsed.path or any(
+                marker in body for marker in ("authorize grok", "allow access", "wants to access", "授权 grok", "请求访问")
+            )
+            now = asyncio.get_running_loop().time()
+            if on_consent_page:
+                if last_consent_click_at is None or now - last_consent_click_at >= 2.0:
+                    last_consent_click_at = now
+                    consent_attempts += 1
+                    before_url = current.page.url
+                    before_body = body
+                    clicked, click_result = await _click_device_consent(current.page)
+                    if clicked:
+                        await current.page.wait_for_timeout(900)
+                        try:
+                            after_body = (await current.page.locator("body").inner_text(timeout=3_000)).lower()
+                        except Exception:
+                            after_body = ""
+                        after_url = current.page.url
+                        changed = after_url != before_url or after_body != before_body
+                        last_click_diagnostic = (
+                            f"attempt={consent_attempts},control={clicked},page_changed={str(changed).lower()}"
+                        )
+                        print(f"[xai_browser] device_consent {last_click_diagnostic}", flush=True)
+                        post_outcome, post_reason = _device_authorization_outcome(after_url, after_body)
+                        if post_outcome == "confirmed":
+                            cookies = await _cookie_snapshot(current.page)
+                            return {"ok": True, "reason": "confirmed", "final_url": after_url, "cookies": cookies}
+                        if post_outcome == "failed":
+                            reason = post_reason
+                            break
+                        continue
+                    last_click_diagnostic = (
+                        f"attempt={consent_attempts},control=none,result={click_result}"
+                    )
+                    print(f"[xai_browser] device_consent {last_click_diagnostic}", flush=True)
+                await current.page.wait_for_timeout(500)
                 continue
             await current.page.wait_for_timeout(700)
         raise XaiBrowserFlowError(
-            f"xAI browser device authorization failed: {reason or 'confirmation_timeout'}",
+            f"xAI browser device authorization failed: {reason or 'confirmation_timeout'} "
+            f"(consent_attempts={consent_attempts}, last_click={last_click_diagnostic})",
             stage="approve",
             retryable=reason in {"", "challenge_required", "rate_limited"},
         )

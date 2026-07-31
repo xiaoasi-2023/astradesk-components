@@ -42,6 +42,87 @@ class FakeBrowser:
         return None
 
 
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        return self.now
+
+    def advance(self, milliseconds):
+        self.now += max(0, milliseconds) / 1_000
+
+
+class FakeLocator:
+    def __init__(self, page, name="", *, visible=False, body=False):
+        self.page = page
+        self.name = name
+        self.visible = visible
+        self.body = body
+
+    @property
+    def first(self):
+        return self
+
+    async def count(self):
+        return 1 if self.visible or self.body else 0
+
+    async def is_visible(self):
+        return self.visible
+
+    async def click(self, **_kwargs):
+        self.page.clicks.append(self.name)
+        if self.name == "Allow":
+            self.page.allow_clicks += 1
+            if self.page.allow_clicks >= self.page.allow_succeeds_on_attempt:
+                self.page.url = "https://accounts.x.ai/oauth2/device/done"
+                self.page.body = "Device has been authorized"
+
+    async def inner_text(self, **_kwargs):
+        return self.page.body
+
+
+class FakeDevicePage:
+    def __init__(
+        self,
+        clock,
+        *,
+        body="Authorize Grok. Grok wants to access your account.",
+        allow_succeeds_on_attempt=1,
+        persistent_cookie_banner=False,
+    ):
+        self.context = FakeContext()
+        self.clock = clock
+        self.url = "https://accounts.x.ai/oauth2/device/consent"
+        self.body = body
+        self.allow_succeeds_on_attempt = allow_succeeds_on_attempt
+        self.persistent_cookie_banner = persistent_cookie_banner
+        self.allow_clicks = 0
+        self.clicks = []
+
+    async def goto(self, target, **_kwargs):
+        self.url = target
+
+    async def title(self):
+        return "Authorize device"
+
+    async def wait_for_timeout(self, milliseconds):
+        self.clock.advance(milliseconds)
+
+    def get_by_role(self, role, *, name, exact=True):
+        del exact
+        visible = role == "button" and (
+            name in {"Allow", "Deny"}
+            or (self.persistent_cookie_banner and name == "Reject all")
+        )
+        return FakeLocator(self, name, visible=visible)
+
+    def locator(self, selector):
+        if selector == "body":
+            return FakeLocator(self, body=True)
+        return FakeLocator(self)
+
+
 class XaiBrowserFlowTest(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await flow.close_all_sessions()
@@ -87,6 +168,94 @@ class XaiBrowserFlowTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(status, "confirmed")
         self.assertEqual(reason, "confirmed")
+
+    async def test_device_consent_retries_when_first_click_does_not_change_page(self):
+        clock = FakeClock()
+        page = FakeDevicePage(clock, allow_succeeds_on_attempt=2)
+        self._add_session(page)
+
+        with patch.object(flow.asyncio, "get_running_loop", return_value=clock):
+            result = await flow.authorize_device(
+                "test-session",
+                verification_url="https://accounts.x.ai/oauth2/device/consent",
+                user_code="ABCD-EFGH",
+                timeout_s=15,
+            )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["reason"], "confirmed")
+        self.assertEqual(page.allow_clicks, 2)
+
+    async def test_device_consent_never_clicks_deny_when_allow_is_also_visible(self):
+        clock = FakeClock()
+        page = FakeDevicePage(clock)
+        self._add_session(page)
+
+        with patch.object(flow.asyncio, "get_running_loop", return_value=clock):
+            result = await flow.authorize_device(
+                "test-session",
+                verification_url="https://accounts.x.ai/oauth2/device/consent",
+                user_code="ABCD-EFGH",
+                timeout_s=15,
+            )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(page.allow_clicks, 1)
+        self.assertNotIn("Deny", page.clicks)
+
+    async def test_persistent_cookie_banner_does_not_starve_consent_click(self):
+        clock = FakeClock()
+        page = FakeDevicePage(clock, persistent_cookie_banner=True)
+        self._add_session(page)
+
+        with patch.object(flow.asyncio, "get_running_loop", return_value=clock):
+            result = await flow.authorize_device(
+                "test-session",
+                verification_url="https://accounts.x.ai/oauth2/device/consent",
+                user_code="ABCD-EFGH",
+                timeout_s=15,
+            )
+
+        self.assertTrue(result["ok"])
+        self.assertGreaterEqual(page.clicks.count("Reject all"), 1)
+        self.assertEqual(page.allow_clicks, 1)
+
+    async def test_device_authorization_returns_confirmed_result(self):
+        clock = FakeClock()
+        page = FakeDevicePage(clock, body="Device has been authorized")
+        self._add_session(page)
+
+        with patch.object(flow.asyncio, "get_running_loop", return_value=clock):
+            result = await flow.authorize_device(
+                "test-session",
+                verification_url="https://accounts.x.ai/oauth2/device/done",
+                user_code="ABCD-EFGH",
+                timeout_s=15,
+            )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["reason"], "confirmed")
+        self.assertEqual(result["final_url"], "https://accounts.x.ai/oauth2/device/done")
+
+    async def test_device_authorization_raises_non_retryable_denial(self):
+        clock = FakeClock()
+        page = FakeDevicePage(clock, body="Authorization denied. You can close this window.")
+        self._add_session(page)
+
+        with (
+            patch.object(flow.asyncio, "get_running_loop", return_value=clock),
+            self.assertRaises(flow.XaiBrowserFlowError) as raised,
+        ):
+            await flow.authorize_device(
+                "test-session",
+                verification_url="https://accounts.x.ai/oauth2/device/done?error=access_denied",
+                user_code="ABCD-EFGH",
+                timeout_s=15,
+            )
+
+        self.assertEqual(raised.exception.stage, "approve")
+        self.assertFalse(raised.exception.retryable)
+        self.assertIn("device_verify_failed:access_denied", str(raised.exception))
 
     async def test_send_email_uses_chinese_ui_controls(self):
         page = FakePage()
