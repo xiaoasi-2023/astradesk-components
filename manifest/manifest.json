@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-07-30",
+  "updatedAt": "2026-08-01",
   "publisher": "AstraDesk",
   "notes": "Default captcha-solver package is FULL (includes Windows .venv). No system Python required to start :8877 if venv is intact. Cloak browser binary still uses official cloakbrowser download. Lean zip remains available as optional fallback for advanced users.",
   "components": [
@@ -10,7 +10,7 @@
       "description": "本机 captcha-solver（cloakbrowser HTTP，默认 :8877）。默认分发完整包（含 .venv），一般无需系统 Python。",
       "kind": "local-http-service",
       "platforms": ["windows-x64"],
-      "version": "1.1.0-full",
+      "version": "1.1.1-full",
       "packageType": "full",
       "installDir": "components/captcha-solver",
       "entry": {
@@ -24,9 +24,9 @@
         }
       },
       "artifact": {
-        "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.1.0/captcha-solver-win-x64-1.1.0-full.zip",
-        "sha256": "45eec3d7987c378cbdd1758bf372f40fb52e7149dabb341dab8285af0586dee6",
-        "size": 57079786,
+        "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.1.1/captcha-solver-win-x64-1.1.1-full.zip",
+        "sha256": "b849306249070fa0aec599272164d617629057b85c459a1dd30f428f149d1bdb",
+        "size": 57083503,
         "format": "zip"
       },
       "integrity": {

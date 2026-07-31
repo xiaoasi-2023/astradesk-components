@@ -7,7 +7,7 @@ import time
 import zipfile
 from pathlib import Path
 
-VERSION = "1.1.0-full"
+VERSION = "1.1.1-full"
 NAME = f"captcha-solver-win-x64-{VERSION}"
 
 REPO = Path(__file__).resolve().parents[1]
