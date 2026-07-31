@@ -1,6 +1,6 @@
 # AstraDesk Components
 
-AstraDesk 可选运行时组件仓库。主程序保持精简；Grok 全浏览器注册等能力通过本仓 **GitHub Releases** 按需下载安装。
+AstraDesk/XiaoAsi 分发仓。主程序保持精简；Grok 全浏览器注册等能力通过本仓 **GitHub Releases** 按需下载安装。本仓同时承载主程序的独立更新通道，但两条 Release 流严格隔离。
 
 ## 设计
 
@@ -14,6 +14,15 @@ AstraDesk 可选运行时组件仓库。主程序保持精简；Grok 全浏览�
 - **检测逻辑始终保留**：主程序会检查 `server.py`、`.venv`、Cloak 是否齐全。
 - Cloak 浏览器本体仍走官方 `cloakbrowser.ensure_binary()`（约 500MB+，不进本仓）。
 - **不要**用 git commit 提交 zip / `.venv`；只挂 **Release 附件**。
+
+## 双发布流
+
+| 发布对象 | 标签 | Release 类型 | 客户端入口 |
+|---|---|---|---|
+| 外置组件 | `v1.1.1` | 普通正式 Release，可成为 latest | `releases/latest/download/manifest.json` |
+| 主程序 | `app-v1.0.4` | prerelease，不影响组件 latest | `releases/download/app-channel/app-manifest.json` |
+
+`app-channel` 是固定 prerelease，只保存可替换的 `app-manifest.json`。主程序不可读取本仓的普通 `latest`，否则会把组件版本误认为主程序版本。主程序发版工具源码位于 `kiro_desk/scripts/release/`。
 
 ## 源码真源
 
