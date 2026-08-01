@@ -2,16 +2,18 @@
   "schema": 1,
   "updatedAt": "2026-08-01",
   "publisher": "AstraDesk",
-  "notes": "Default captcha-solver package is FULL (includes Windows .venv). No system Python required to start :8877 if venv is intact. Cloak browser binary still uses official cloakbrowser download. Lean zip remains available as optional fallback for advanced users.",
+  "notes": "Default captcha-solver package includes a fixed portable CPython 3.13.12 runtime. AstraDesk does not detect, modify, or execute the user's system Python.",
   "components": [
     {
       "id": "captcha-solver",
-      "name": "Grok 浏览器服务",
-      "description": "本机 captcha-solver（cloakbrowser HTTP，默认 :8877）。默认分发完整包（含 .venv），一般无需系统 Python。",
+      "name": "Grok \u6d4f\u89c8\u5668\u670d\u52a1",
+      "description": "\u672c\u673a captcha-solver\uff08cloakbrowser HTTP\uff0c\u9ed8\u8ba4 :8877\uff09\u3002\u81ea\u5e26\u56fa\u5b9a CPython 3.13.12\uff0c\u4e0d\u8bfb\u53d6\u7528\u6237\u7cfb\u7edf Python\u3002",
       "kind": "local-http-service",
-      "platforms": ["windows-x64"],
-      "version": "1.1.1-full",
-      "packageType": "full",
+      "platforms": [
+        "windows-x64"
+      ],
+      "version": "1.2.0-portable",
+      "packageType": "portable",
       "installDir": "components/captcha-solver",
       "entry": {
         "type": "python-uvicorn",
@@ -24,30 +26,32 @@
         }
       },
       "artifact": {
-        "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.1.1/captcha-solver-win-x64-1.1.1-full.zip",
-        "sha256": "b849306249070fa0aec599272164d617629057b85c459a1dd30f428f149d1bdb",
-        "size": 57083503,
+        "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.2.0/captcha-solver-win-x64-1.2.0-portable.zip",
+        "sha256": "b143bf7cd266c9bec99b4979f1d12475d0df371aaf2fd519ff6f9a31f5a76aac",
+        "size": 67134335,
         "format": "zip"
       },
       "integrity": {
         "requireServerPy": true,
-        "requireVenvPython": true,
-        "venvPythonRel": ".venv/Scripts/python.exe"
+        "requireVenvPython": false,
+        "venvPythonRel": "runtime/python.exe"
       },
       "postInstall": {
         "needsVenv": false,
-        "includesVenv": true,
-        "setupHint": "完整包已含 .venv。若检测缺少虚拟环境，可再运行 setup_venv.bat（需本机 Python 3.10+）。"
+        "includesVenv": false,
+        "setupHint": "portable \u5305\u5df2\u542b\u56fa\u5b9a Python \u8fd0\u884c\u65f6\uff1b\u7f3a\u5931\u6216\u635f\u574f\u65f6\u8bf7\u91cd\u65b0\u5b89\u88c5\u7ec4\u4ef6\uff0c\u4e0d\u4f7f\u7528\u7cfb\u7edf Python \u4fee\u590d\u3002"
       },
       "requires": [],
       "optional": false
     },
     {
       "id": "captcha-solver-lean",
-      "name": "Grok 浏览器服务（瘦包）",
-      "description": "仅源码、不含 .venv。体积小，但需要本机 Python 3.10+ 运行 setup_venv.bat。",
+      "name": "Grok \u6d4f\u89c8\u5668\u670d\u52a1\uff08\u7626\u5305\uff09",
+      "description": "\u4ec5\u6e90\u7801\u3001\u4e0d\u542b .venv\u3002\u4f53\u79ef\u5c0f\uff0c\u4f46\u9700\u8981\u672c\u673a Python 3.10+ \u8fd0\u884c setup_venv.bat\u3002",
       "kind": "local-http-service",
-      "platforms": ["windows-x64"],
+      "platforms": [
+        "windows-x64"
+      ],
       "version": "1.0.0",
       "packageType": "lean",
       "installDir": "components/captcha-solver",
@@ -60,18 +64,23 @@
       "postInstall": {
         "needsVenv": true,
         "includesVenv": false,
-        "setupHint": "在组件目录运行 setup_venv.bat（需 Python 3.10+）。"
+        "setupHint": "\u5728\u7ec4\u4ef6\u76ee\u5f55\u8fd0\u884c setup_venv.bat\uff08\u9700 Python 3.10+\uff09\u3002"
       },
       "requires": [],
       "optional": true,
-      "note": "默认请用 captcha-solver 完整包；瘦包仅作备用。"
+      "note": "\u9ed8\u8ba4\u8bf7\u7528 captcha-solver \u5b8c\u6574\u5305\uff1b\u7626\u5305\u4ec5\u4f5c\u5907\u7528\u3002"
     },
     {
       "id": "cloak-runtime",
-      "name": "Cloak 运行时",
-      "description": "cloakbrowser 使用的 Chromium 运行时。非常驻服务；注册时由 captcha-solver 按会话拉起。",
+      "name": "Cloak \u8fd0\u884c\u65f6",
+      "description": "cloakbrowser \u4f7f\u7528\u7684 Chromium \u8fd0\u884c\u65f6\u3002\u975e\u5e38\u9a7b\u670d\u52a1\uff1b\u6ce8\u518c\u65f6\u7531 captcha-solver \u6309\u4f1a\u8bdd\u62c9\u8d77\u3002",
       "kind": "browser-runtime",
-      "platforms": ["windows-x64", "linux-x64", "darwin-arm64", "darwin-x64"],
+      "platforms": [
+        "windows-x64",
+        "linux-x64",
+        "darwin-arm64",
+        "darwin-x64"
+      ],
       "version": "vendor",
       "installMode": "vendor-official",
       "installDir": null,
@@ -83,9 +92,11 @@
       "integrity": {
         "requireChromeExe": true
       },
-      "requires": ["captcha-solver"],
+      "requires": [
+        "captcha-solver"
+      ],
       "optional": false,
-      "note": "不通过本仓分发二进制；由 AstraDesk InstallCloakRuntime → cloakbrowser.ensure_binary() 官方下载。"
+      "note": "\u4e0d\u901a\u8fc7\u672c\u4ed3\u5206\u53d1\u4e8c\u8fdb\u5236\uff1b\u7531 AstraDesk InstallCloakRuntime \u2192 cloakbrowser.ensure_binary() \u5b98\u65b9\u4e0b\u8f7d\u3002"
     }
   ]
 }
