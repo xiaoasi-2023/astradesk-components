@@ -184,6 +184,20 @@ class FakeLocalizedConsentPage(FakeDevicePage):
 
 
 class XaiBrowserFlowTest(unittest.IsolatedAsyncioTestCase):
+    def test_classifies_cloudflare_600_family_as_bot_behavior(self):
+        frames = [{"error_code": "600010", "ray_id": "a2441b8bdd88c782"}]
+
+        label = flow._cloudflare_failure_label(frames)
+
+        self.assertEqual(label, "cloudflare_generic_challenge_failure_bot_behavior_detected")
+
+    def test_cloudflare_failure_label_keeps_other_error_code(self):
+        frames = [{"error_code": "110200", "ray_id": "test"}]
+
+        label = flow._cloudflare_failure_label(frames)
+
+        self.assertEqual(label, "cloudflare_challenge_error_110200")
+
     async def asyncTearDown(self):
         await flow.close_all_sessions()
 
@@ -483,7 +497,7 @@ class XaiBrowserFlowTest(unittest.IsolatedAsyncioTestCase):
         page = FakePage()
         self._add_session(page)
 
-        async def finish_signup(_page, _token, _profile):
+        async def finish_signup(_page, _token, _profile, **_kwargs):
             page.url = "https://accounts.x.ai/account"
 
         with (
@@ -508,9 +522,14 @@ class XaiBrowserFlowTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(fill_first.await_count, 3)
         native_value.assert_awaited_once_with(page, 'input[name="password"]', "Secret123!")
-        solve_token.assert_awaited_once_with(page, "turnstile-token")
+        solve_token.assert_awaited_once_with(page, "turnstile-token", network_issues=[])
         self.assertEqual(click_submit.await_args.args[1][0], "完成注册")
-        wait_success.assert_awaited_once_with(page, "turnstile-token", ("测试", "用户", "Secret123!"))
+        wait_success.assert_awaited_once_with(
+            page,
+            "turnstile-token",
+            ("测试", "用户", "Secret123!"),
+            network_issues=[],
+        )
         self.assertEqual(result["sso"], "browser-sso")
         self.assertEqual(result["redirect_url"], "https://accounts.x.ai/account")
         self.assertEqual(result["setter_hops"], 0)

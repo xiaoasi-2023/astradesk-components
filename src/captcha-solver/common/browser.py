@@ -152,8 +152,15 @@ def browser_kwargs(prefix: str, proxy: str = None, mode: str = None) -> dict:
     configured_proxy = str(proxy or os.getenv(f"{prefix}_PROXY") or "").strip()
     if configured_proxy:
         kw["proxy"] = _playwright_proxy_url(configured_proxy)
-    if configured_proxy and os.getenv(f"{prefix}_GEOIP") == "1":
-        kw["geoip"] = True
+    if configured_proxy:
+        geoip_value = os.getenv(f"{prefix}_GEOIP")
+        # xAI/Turnstile compares the browser's timezone, locale and WebRTC
+        # identity with the network exit.  A US proxy paired with the host's
+        # Asia/Shanghai profile is a strong contradiction, so xAI sessions
+        # align to the proxy by default.  XAI_GEOIP=0 remains an explicit
+        # escape hatch for diagnostics or restricted/offline environments.
+        if geoip_value == "1" or (prefix == "XAI" and geoip_value != "0"):
+            kw["geoip"] = True
     return kw
 
 

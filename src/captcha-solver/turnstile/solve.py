@@ -277,7 +277,9 @@ _WIDGET_DIAGNOSTICS_JS = (
     "      const box = el.getBoundingClientRect();"
     "      return {"
     "        width: Math.round(box.width), height: Math.round(box.height),"
-    "        x: Math.round(box.x), y: Math.round(box.y), visible: visible(el, box)"
+    "        x: Math.round(box.x), y: Math.round(box.y), visible: visible(el, box),"
+    "        title: String(el.title || '').slice(0, 80),"
+    "        src: String(el.src || '').replace(/([?&](?:ray|id|token|data)=[^&]+)/gi, '$1***').slice(0, 180)"
     "      };"
     "    });"
     "  const container = document.querySelector('[data-captcha-solver-turnstile]');"
@@ -291,6 +293,9 @@ _WIDGET_DIAGNOSTICS_JS = (
     "    container: box ? {width: Math.round(box.width), height: Math.round(box.height),"
     "      x: Math.round(box.x), y: Math.round(box.y)} : null,"
     "    response_fields: document.querySelectorAll('[name=cf-turnstile-response]').length,"
+    "    response_lengths: Array.from(document.querySelectorAll('[name=cf-turnstile-response]'))"
+    "      .map(el => String(el.value || el.getAttribute('value') || '').length),"
+    "    viewport: {width: innerWidth, height: innerHeight, dpr: devicePixelRatio},"
     "    page: location.origin + location.pathname,"
     "    title: String(document.title || '').slice(0, 120)"
     "  };"
@@ -417,9 +422,18 @@ async def _human_click_iframe(page, fr) -> bool:
     try:
         el = await fr.frame_element()
         box = await el.bounding_box()
+        visible = await el.evaluate(
+            """el => {
+              const style = getComputedStyle(el);
+              const box = el.getBoundingClientRect();
+              return style.display !== 'none' && style.visibility !== 'hidden' &&
+                Number(style.opacity || 1) > 0 && box.width >= 80 && box.height >= 40 &&
+                box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
+            }"""
+        )
     except Exception:
         return False
-    if not box or box["width"] < 80 or box["height"] < 40:
+    if not visible or not box or box["width"] < 80 or box["height"] < 40:
         return False
     x = box["x"] + 30
     y = box["y"] + box["height"] / 2
@@ -498,11 +512,38 @@ async def _browser_state(page) -> dict:
               const secChUa = brands.map(item =>
                 `"${String(item.brand || '').replaceAll('"', '')}";v="${String(item.version || '')}"`
               ).join(', ');
+              let webgl = {};
+              try {
+                const canvas = document.createElement('canvas');
+                const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+                const debug = gl?.getExtension('WEBGL_debug_renderer_info');
+                webgl = {
+                  vendor: debug ? String(gl.getParameter(debug.UNMASKED_VENDOR_WEBGL) || '') : '',
+                  renderer: debug ? String(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) || '') : '',
+                  version: gl ? String(gl.getParameter(gl.VERSION) || '') : '',
+                  shading_language: gl ? String(gl.getParameter(gl.SHADING_LANGUAGE_VERSION) || '') : ''
+                };
+              } catch (_) {}
               return {
                 user_agent: navigator.userAgent || '',
+                webdriver: navigator.webdriver,
                 language: navigator.language || '',
                 languages: Array.from(navigator.languages || []),
                 timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
+                platform: navigator.platform || '',
+                hardware_concurrency: navigator.hardwareConcurrency || 0,
+                device_memory: navigator.deviceMemory || 0,
+                max_touch_points: navigator.maxTouchPoints || 0,
+                plugin_count: navigator.plugins?.length || 0,
+                screen: {
+                  width: screen.width || 0,
+                  height: screen.height || 0,
+                  avail_width: screen.availWidth || 0,
+                  avail_height: screen.availHeight || 0,
+                  color_depth: screen.colorDepth || 0,
+                  dpr: devicePixelRatio || 0
+                },
+                webgl,
                 client_hints: {
                   sec_ch_ua: secChUa,
                   sec_ch_ua_mobile: uaData?.mobile ? '?1' : '?0',

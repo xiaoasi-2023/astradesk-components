@@ -2,7 +2,7 @@
   "schema": 1,
   "updatedAt": "2026-08-01",
   "publisher": "AstraDesk",
-  "notes": "Default captcha-solver package includes a fixed portable CPython 3.13.12 runtime. AstraDesk does not detect, modify, or execute the user's system Python.",
+  "notes": "Default captcha-solver package includes fixed CPython 3.13.12 and CloakBrowser 0.5.3 runtimes. Version 1.2.1 adds xAI Turnstile failure diagnostics and proxy identity alignment. AstraDesk does not detect, modify, or execute the user's system Python.",
   "components": [
     {
       "id": "captcha-solver",
@@ -12,7 +12,7 @@
       "platforms": [
         "windows-x64"
       ],
-      "version": "1.2.0-portable",
+      "version": "1.2.1-portable",
       "packageType": "portable",
       "installDir": "components/captcha-solver",
       "entry": {
@@ -26,9 +26,9 @@
         }
       },
       "artifact": {
-        "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.2.0/captcha-solver-win-x64-1.2.0-portable.zip",
-        "sha256": "b143bf7cd266c9bec99b4979f1d12475d0df371aaf2fd519ff6f9a31f5a76aac",
-        "size": 67134335,
+        "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.2.1/captcha-solver-win-x64-1.2.1-portable.zip",
+        "sha256": "8dd005affeee376f036e7c178d815f4884c9799a8077fc8a53864c99fc435c79",
+        "size": 67137847,
         "format": "zip"
       },
       "integrity": {

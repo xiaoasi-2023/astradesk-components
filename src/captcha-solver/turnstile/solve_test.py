@@ -7,18 +7,22 @@ from turnstile import solve
 
 
 class _FakeElement:
-    def __init__(self, box):
+    def __init__(self, box, visible=True):
         self._box = box
+        self._visible = visible
 
     async def bounding_box(self):
         return self._box
+
+    async def evaluate(self, _script):
+        return self._visible
 
 
 class _FakeFrame:
     url = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/"
 
-    def __init__(self, box):
-        self._element = _FakeElement(box)
+    def __init__(self, box, visible=True):
+        self._element = _FakeElement(box, visible)
 
     async def frame_element(self):
         return self._element
@@ -169,6 +173,24 @@ class TurnstileWaitTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(clicked)
         page.mouse.click.assert_not_awaited()
+
+    async def test_ignores_css_hidden_full_size_frame(self):
+        hidden = _FakeFrame({"x": 20, "y": 20, "width": 300, "height": 65}, visible=False)
+        page = _FakePage([], frames=[hidden])
+
+        clicked = await solve._click_visible_turnstile_checkbox(page)
+
+        self.assertFalse(clicked)
+        page.mouse.click.assert_not_awaited()
+
+    async def test_clicks_visible_full_size_frame(self):
+        visible = _FakeFrame({"x": 20, "y": 20, "width": 300, "height": 65}, visible=True)
+        page = _FakePage([], frames=[visible])
+
+        clicked = await solve._click_visible_turnstile_checkbox(page)
+
+        self.assertTrue(clicked)
+        page.mouse.click.assert_awaited_once()
 
     async def test_dynamic_limiter_shares_capacity_across_requested_limits(self):
         first_limit, _wait, acquired = await solve._acquire_solve_slot(5, 1)

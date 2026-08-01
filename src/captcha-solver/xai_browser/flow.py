@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -35,6 +37,7 @@ class BrowserSession:
     browser: Any
     page: Any
     signup_url: str
+    network_issues: list[str] = field(default_factory=list)
     created_at: float = field(default_factory=time.monotonic)
     touched_at: float = field(default_factory=time.monotonic)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -48,6 +51,41 @@ class BrowserSession:
 
 _sessions: dict[str, BrowserSession] = {}
 _sessions_lock = asyncio.Lock()
+
+
+def _safe_request_label(url: object) -> str:
+    parsed = urlparse(str(url or ""))
+    return f"{parsed.hostname or 'unknown'}{parsed.path or '/'}"[:180]
+
+
+def _attach_page_diagnostics(page: Any, issues: list[str]) -> None:
+    def remember(value: str) -> None:
+        value = str(value or "").strip()
+        if value and value not in issues:
+            issues.append(value[:240])
+            del issues[:-12]
+
+    def on_request_failed(request: Any) -> None:
+        failure = getattr(request, "failure", "")
+        remember(f"request_failed:{_safe_request_label(getattr(request, 'url', ''))}:{failure or 'unknown'}")
+
+    def on_response(response: Any) -> None:
+        status = int(getattr(response, "status", 0) or 0)
+        url = str(getattr(response, "url", "") or "")
+        if status >= 400 and ("x.ai" in url or "cloudflare" in url):
+            remember(f"http_{status}:{_safe_request_label(url)}")
+
+    def on_console(message: Any) -> None:
+        kind = str(getattr(message, "type", "") or "").lower()
+        if kind == "error":
+            remember(f"console_error:{str(getattr(message, 'text', '') or '')[:180]}")
+
+    try:
+        page.on("requestfailed", on_request_failed)
+        page.on("response", on_response)
+        page.on("console", on_console)
+    except Exception:
+        pass
 
 
 def _allowed_url(value: object, *, stage: str) -> str:
@@ -133,13 +171,21 @@ async def start_session(
     browser = await cloakbrowser.launch_async(**kwargs)
     try:
         page = await browser.new_page()
+        issues: list[str] = []
+        _attach_page_diagnostics(page, issues)
         await page.goto(
             safe_signup_url,
             wait_until="domcontentloaded",
             timeout=max(15_000, min(180_000, int(timeout_s * 1000))),
         )
         session_id = f"xai-{uuid.uuid4().hex}"
-        current = BrowserSession(session_id=session_id, browser=browser, page=page, signup_url=safe_signup_url)
+        current = BrowserSession(
+            session_id=session_id,
+            browser=browser,
+            page=page,
+            signup_url=safe_signup_url,
+            network_issues=issues,
+        )
         async with _sessions_lock:
             _sessions[session_id] = current
         return {"ok": True, "session_id": session_id, "url": page.url}
@@ -379,7 +425,89 @@ async def _inject_turnstile_token(page: Any, token: str) -> bool:
     )
 
 
-async def _solve_turnstile_in_page(page: Any, fallback_token: str, timeout_s: float = 35) -> str:
+async def _cloudflare_frame_diagnostics(page: Any) -> list[dict[str, str]]:
+    result: list[dict[str, str]] = []
+    for frame in page.frames:
+        if "challenges.cloudflare.com" not in str(frame.url or ""):
+            continue
+        body = ""
+        try:
+            body = str(await frame.locator("body").inner_text(timeout=1_500) or "")
+        except Exception:
+            pass
+        body = re.sub(r"\s+", " ", body).strip()
+        code_match = re.search(r"(?:错误代码|error code)\s*[:：]?\s*(\d{5,8})", body, re.I)
+        ray_match = re.search(r"Ray ID\s*[:：]?\s*([a-z0-9-]+)", body, re.I)
+        parsed = urlparse(str(frame.url or ""))
+        result.append({
+            "path": parsed.path[:160],
+            "error_code": code_match.group(1) if code_match else "",
+            "ray_id": ray_match.group(1) if ray_match else "",
+            "text": body[:240],
+        })
+    return result[:8]
+
+
+def _cloudflare_failure_label(frames: list[dict[str, str]]) -> str:
+    codes = {str(item.get("error_code") or "").strip() for item in frames}
+    codes.discard("")
+    if any(code.startswith("600") for code in codes):
+        return "cloudflare_generic_challenge_failure_bot_behavior_detected"
+    if codes:
+        return "cloudflare_challenge_error_" + "_".join(sorted(codes))
+    return ""
+
+
+async def _turnstile_failure_diagnostics(page: Any, network_issues: list[str] | None) -> tuple[str, str]:
+    from turnstile.solve import _browser_state, _read_widget_diagnostics
+
+    widget = await _read_widget_diagnostics(page)
+    browser = await _browser_state(page)
+    frames = await _cloudflare_frame_diagnostics(page)
+    resources: list[dict[str, object]] = []
+    try:
+        raw_resources = await page.evaluate(
+            """() => performance.getEntriesByType('resource')
+              .filter(item => String(item.name || '').includes('cloudflare'))
+              .slice(-12)
+              .map(item => ({
+                name: (() => { try { const u = new URL(item.name); return u.hostname + u.pathname; } catch (_) { return ''; } })(),
+                duration: Math.round(item.duration || 0),
+                transfer: Number(item.transferSize || 0)
+              }))"""
+        )
+        if isinstance(raw_resources, list):
+            resources = raw_resources
+    except Exception:
+        pass
+
+    screenshot = ""
+    try:
+        diagnostics_dir = Path(__file__).resolve().parents[1] / "diagnostics"
+        diagnostics_dir.mkdir(parents=True, exist_ok=True)
+        screenshot_path = diagnostics_dir / f"xai-turnstile-{int(time.time())}-{uuid.uuid4().hex[:8]}.png"
+        await page.screenshot(path=str(screenshot_path), full_page=True)
+        screenshot = str(screenshot_path)
+    except Exception:
+        pass
+
+    summary = {
+        "classification": _cloudflare_failure_label(frames),
+        "widget": widget,
+        "browser": browser,
+        "cf_frames": frames,
+        "cf_resources": resources,
+        "network": list(network_issues or [])[-12:],
+    }
+    return json.dumps(summary, ensure_ascii=False, separators=(",", ":"))[:3000], screenshot
+
+
+async def _solve_turnstile_in_page(
+    page: Any,
+    fallback_token: str,
+    timeout_s: float = 35,
+    network_issues: list[str] | None = None,
+) -> str:
     from turnstile.solve import _wait_for_turnstile_token
 
     deadline = time.monotonic() + max(5.0, float(timeout_s))
@@ -388,8 +516,10 @@ async def _solve_turnstile_in_page(page: Any, fallback_token: str, timeout_s: fl
         return token
     if fallback_token and await _inject_turnstile_token(page, fallback_token):
         return fallback_token
+    diagnostics, screenshot = await _turnstile_failure_diagnostics(page, network_issues)
     raise XaiBrowserFlowError(
-        f"同一注册浏览器未完成 Turnstile（clicks={clicks}, error={error or 'none'}）",
+        f"同一注册浏览器未完成 Turnstile（clicks={clicks}, error={error or 'none'}, "
+        f"diagnostics={diagnostics}, screenshot={screenshot or 'none'}）",
         stage="turnstile",
         retryable=True,
     )
@@ -438,6 +568,7 @@ async def _wait_for_signup_success(
     turnstile_token: str,
     profile: tuple[str, str, str],
     timeout_s: float = 60,
+    network_issues: list[str] | None = None,
 ) -> None:
     deadline = asyncio.get_running_loop().time() + timeout_s
     retry_at = {12, 28, 44}
@@ -455,7 +586,9 @@ async def _wait_for_signup_success(
             await _fill_first(page, ('input[name="familyName"]',), family_name)
             await _fill_first(page, ('input[name="password"]', 'input[type="password"]'), password)
             await _set_native_input_value(page, 'input[name="password"]', password)
-            await _solve_turnstile_in_page(page, turnstile_token, timeout_s=20)
+            await _solve_turnstile_in_page(
+                page, turnstile_token, timeout_s=20, network_issues=network_issues
+            )
             await _pause(page, 400)
             await _click_submit(page, ("完成注册", "创建账户", "继续", "Complete sign up", "Create account", "Continue"))
         iteration += 1
@@ -495,7 +628,7 @@ async def signup(
                 raise XaiBrowserFlowError(f"未找到{label}输入框", stage="create_account")
         await _set_native_input_value(page, 'input[name="password"]', password)
         await _pause(page, 1_000)
-        await _solve_turnstile_in_page(page, turnstile_token)
+        await _solve_turnstile_in_page(page, turnstile_token, network_issues=current.network_issues)
         await _pause(page, 500)
         if not await _click_submit(
             page,
@@ -503,7 +636,12 @@ async def signup(
         ):
             raise XaiBrowserFlowError("未找到“完成注册”按钮", stage="create_account")
         try:
-            await _wait_for_signup_success(page, turnstile_token, (given_name, family_name, password))
+            await _wait_for_signup_success(
+                page,
+                turnstile_token,
+                (given_name, family_name, password),
+                network_issues=current.network_issues,
+            )
         except Exception:
             try:
                 await page.screenshot(path=f"/tmp/xai-signup-{current.session_id}.png", full_page=True)

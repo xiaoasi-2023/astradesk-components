@@ -94,6 +94,25 @@ class BrowserKwargsTest(unittest.TestCase):
             kwargs["proxy"],
             "socks5://proxy-user:proxy-password@proxy.example.test:5000",
         )
+        self.assertTrue(kwargs["geoip"])
+
+    def test_xai_proxy_enables_geoip_alignment_by_default(self):
+        with patch.dict(os.environ, {}, clear=True):
+            kwargs = browser_kwargs("XAI", "http://proxy.example.test:8080")
+
+        self.assertTrue(kwargs["geoip"])
+
+    def test_xai_geoip_alignment_can_be_disabled_explicitly(self):
+        with patch.dict(os.environ, {"XAI_GEOIP": "0"}, clear=True):
+            kwargs = browser_kwargs("XAI", "http://proxy.example.test:8080")
+
+        self.assertNotIn("geoip", kwargs)
+
+    def test_other_solvers_keep_geoip_opt_in(self):
+        with patch.dict(os.environ, {}, clear=True):
+            kwargs = browser_kwargs("TURNSTILE", "http://proxy.example.test:8080")
+
+        self.assertNotIn("geoip", kwargs)
 
 
 if __name__ == "__main__":
