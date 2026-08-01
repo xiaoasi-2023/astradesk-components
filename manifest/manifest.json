@@ -2,7 +2,7 @@
   "schema": 1,
   "updatedAt": "2026-08-01",
   "publisher": "AstraDesk",
-  "notes": "Version 1.2.3 restores the proven 1.2.0 browser behavior: CloakBrowser 0.5.2 and proxy GeoIP disabled by default. It retains fixed CPython 3.13.12 plus complete xAI Turnstile JSON/PNG diagnostics. AstraDesk does not detect, modify, or execute the user's system Python.",
+  "notes": "Version 1.2.4 disables WebGPU and Vulkan for xAI browser sessions by default. This prevents physical machines from exposing a real Intel/AMD WebGPU adapter while CloakBrowser presents a spoofed NVIDIA WebGL adapter. It retains CloakBrowser 0.5.2, fixed CPython 3.13.12, proxy GeoIP opt-in behavior, and complete Turnstile diagnostics.",
   "components": [
     {
       "id": "captcha-solver",
@@ -12,7 +12,7 @@
       "platforms": [
         "windows-x64"
       ],
-      "version": "1.2.3-portable",
+      "version": "1.2.4-portable",
       "packageType": "portable",
       "installDir": "components/captcha-solver",
       "entry": {
@@ -26,9 +26,9 @@
         }
       },
       "artifact": {
-        "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.2.3/captcha-solver-win-x64-1.2.3-portable.zip",
-        "sha256": "f67cb091c5b00e314e6153cd71a889a1b1e5c0ae4ab63255255efb77559bb906",
-        "size": 67137599,
+        "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.2.4/captcha-solver-win-x64-1.2.4-portable.zip",
+        "sha256": "c1635489326e61f5b7b5d54d30306eb502fd8b4615f0138d24c31daa12cb9af8",
+        "size": 67138358,
         "format": "zip"
       },
       "integrity": {

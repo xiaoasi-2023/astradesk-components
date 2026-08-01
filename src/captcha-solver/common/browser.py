@@ -146,9 +146,21 @@ def browser_kwargs(prefix: str, proxy: str = None, mode: str = None) -> dict:
             hide_window = False
 
     kw = {"humanize": True, "headless": headless}
+    args = []
+    # Cloak Chromium 会伪装 WebGL GPU，但部分实体机仍通过 WebGPU 暴露真实
+    # Intel/AMD 适配器，形成 WebGL=NVIDIA、WebGPU=真实显卡的矛盾画像。
+    # Cloudflare Turnstile 会因此在实体机返回验证失败；虚拟机使用 WARP 时不触发。
+    # xAI 注册默认关闭 WebGPU/Vulkan，保留环境变量作为排障逃生口。
+    if prefix == "XAI" and os.getenv("XAI_DISABLE_WEBGPU", "1") != "0":
+        args.extend([
+            "--disable-webgpu",
+            "--disable-features=WebGPU,WebGPUService,Vulkan",
+        ])
     if not headless and hide_window:
-        kw["args"] = ["--window-position=-32000,-32000", "--window-size=1280,900"]
+        args.extend(["--window-position=-32000,-32000", "--window-size=1280,900"])
         kw["_suppress_maximize"] = True
+    if args:
+        kw["args"] = args
     configured_proxy = str(proxy or os.getenv(f"{prefix}_PROXY") or "").strip()
     if configured_proxy:
         kw["proxy"] = _playwright_proxy_url(configured_proxy)

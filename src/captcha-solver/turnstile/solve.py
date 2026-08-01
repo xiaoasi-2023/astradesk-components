@@ -524,6 +524,22 @@ async def _browser_state(page) -> dict:
                   shading_language: gl ? String(gl.getParameter(gl.SHADING_LANGUAGE_VERSION) || '') : ''
                 };
               } catch (_) {}
+              let webgpu = {present: Boolean(navigator.gpu), adapter: null, error: ''};
+              try {
+                const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+                if (adapter) {
+                  const info = adapter.info || {};
+                  webgpu.adapter = {
+                    vendor: String(info.vendor || ''),
+                    architecture: String(info.architecture || ''),
+                    device: String(info.device || ''),
+                    description: String(info.description || ''),
+                    is_fallback: Boolean(adapter.isFallbackAdapter)
+                  };
+                }
+              } catch (error) {
+                webgpu.error = String(error || '').slice(0, 160);
+              }
               return {
                 user_agent: navigator.userAgent || '',
                 webdriver: navigator.webdriver,
@@ -544,6 +560,7 @@ async def _browser_state(page) -> dict:
                   dpr: devicePixelRatio || 0
                 },
                 webgl,
+                webgpu,
                 client_hints: {
                   sec_ch_ua: secChUa,
                   sec_ch_ua_mobile: uaData?.mobile ? '?1' : '?0',

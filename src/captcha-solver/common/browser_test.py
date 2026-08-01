@@ -52,11 +52,28 @@ class BrowserKwargsTest(unittest.TestCase):
             kwargs = browser_kwargs("XAI", mode="visible")
 
         self.assertFalse(kwargs["headless"])
-        self.assertNotIn("args", kwargs)
+        self.assertNotIn("--window-position=-32000,-32000", kwargs["args"])
+        self.assertIn("--disable-webgpu", kwargs["args"])
 
     def test_request_mode_headless(self):
         kwargs = browser_kwargs("XAI", mode="headless")
         self.assertTrue(kwargs["headless"])
+        self.assertIn("--disable-webgpu", kwargs["args"])
+
+    def test_xai_disables_webgpu_by_default(self):
+        with patch.dict(os.environ, {}, clear=True):
+            kwargs = browser_kwargs("XAI", mode="visible")
+
+        self.assertIn("--disable-webgpu", kwargs["args"])
+        self.assertIn(
+            "--disable-features=WebGPU,WebGPUService,Vulkan",
+            kwargs["args"],
+        )
+
+    def test_xai_webgpu_can_be_restored_explicitly(self):
+        with patch.dict(os.environ, {"XAI_DISABLE_WEBGPU": "0"}, clear=True):
+            kwargs = browser_kwargs("XAI", mode="visible")
+
         self.assertNotIn("args", kwargs)
 
     def test_docker_rewrites_loopback_proxy_to_host_gateway(self):
