@@ -458,7 +458,30 @@ def _cloudflare_failure_label(frames: list[dict[str, str]]) -> str:
     return ""
 
 
-async def _turnstile_failure_diagnostics(page: Any, network_issues: list[str] | None) -> tuple[str, str]:
+def _turnstile_diagnostic_headline(summary: dict[str, Any]) -> str:
+    frames = summary.get("cf_frames") or []
+    first_frame = frames[0] if frames and isinstance(frames[0], dict) else {}
+    browser = summary.get("browser") if isinstance(summary.get("browser"), dict) else {}
+    hints = browser.get("client_hints") if isinstance(browser.get("client_hints"), dict) else {}
+    webgl = browser.get("webgl") if isinstance(browser.get("webgl"), dict) else {}
+    screen = browser.get("screen") if isinstance(browser.get("screen"), dict) else {}
+    screen_label = f"{screen.get('width', 0)}x{screen.get('height', 0)}@{screen.get('dpr', 0)}"
+    renderer = re.sub(r"\s+", " ", str(webgl.get("renderer") or "unknown")).strip()[:100]
+    return (
+        f"code={first_frame.get('error_code') or 'unknown'}, "
+        f"ray={first_frame.get('ray_id') or 'unknown'}, "
+        f"webdriver={browser.get('webdriver')}, "
+        f"timezone={browser.get('timezone') or 'unknown'}, "
+        f"language={browser.get('language') or 'unknown'}, "
+        f"platformVersion={hints.get('platform_version') or 'unknown'}, "
+        f"screen={screen_label}, webgl={renderer}"
+    )
+
+
+async def _turnstile_failure_diagnostics(
+    page: Any,
+    network_issues: list[str] | None,
+) -> tuple[str, str, str, str]:
     from turnstile.solve import _browser_state, _read_widget_diagnostics
 
     widget = await _read_widget_diagnostics(page)
@@ -482,10 +505,13 @@ async def _turnstile_failure_diagnostics(page: Any, network_issues: list[str] | 
         pass
 
     screenshot = ""
+    diagnostic_file = ""
+    diagnostics_dir: Path | None = None
+    stem = f"xai-turnstile-{int(time.time())}-{uuid.uuid4().hex[:8]}"
     try:
         diagnostics_dir = Path(__file__).resolve().parents[1] / "diagnostics"
         diagnostics_dir.mkdir(parents=True, exist_ok=True)
-        screenshot_path = diagnostics_dir / f"xai-turnstile-{int(time.time())}-{uuid.uuid4().hex[:8]}.png"
+        screenshot_path = diagnostics_dir / f"{stem}.png"
         await page.screenshot(path=str(screenshot_path), full_page=True)
         screenshot = str(screenshot_path)
     except Exception:
@@ -499,7 +525,16 @@ async def _turnstile_failure_diagnostics(page: Any, network_issues: list[str] | 
         "cf_resources": resources,
         "network": list(network_issues or [])[-12:],
     }
-    return json.dumps(summary, ensure_ascii=False, separators=(",", ":"))[:3000], screenshot
+    full_json = json.dumps(summary, ensure_ascii=False, indent=2)
+    if diagnostics_dir is not None:
+        try:
+            diagnostic_path = diagnostics_dir / f"{stem}.json"
+            diagnostic_path.write_text(full_json, encoding="utf-8")
+            diagnostic_file = str(diagnostic_path)
+        except Exception:
+            pass
+    compact = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))[:3000]
+    return compact, screenshot, diagnostic_file, _turnstile_diagnostic_headline(summary)
 
 
 async def _solve_turnstile_in_page(
@@ -516,10 +551,13 @@ async def _solve_turnstile_in_page(
         return token
     if fallback_token and await _inject_turnstile_token(page, fallback_token):
         return fallback_token
-    diagnostics, screenshot = await _turnstile_failure_diagnostics(page, network_issues)
+    diagnostics, screenshot, diagnostic_file, headline = await _turnstile_failure_diagnostics(
+        page, network_issues
+    )
     raise XaiBrowserFlowError(
-        f"同一注册浏览器未完成 Turnstile（clicks={clicks}, error={error or 'none'}, "
-        f"diagnostics={diagnostics}, screenshot={screenshot or 'none'}）",
+        f"Cloudflare 拒绝当前浏览器环境（{headline}；clicks={clicks}, "
+        f"error={error or 'none'}；诊断文件={diagnostic_file or 'none'}；"
+        f"截图={screenshot or 'none'}；diagnostics={diagnostics}）",
         stage="turnstile",
         retryable=True,
     )

@@ -198,6 +198,27 @@ class XaiBrowserFlowTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(label, "cloudflare_challenge_error_110200")
 
+    def test_turnstile_diagnostic_headline_prioritizes_machine_fingerprint(self):
+        summary = {
+            "cf_frames": [{"error_code": "600010", "ray_id": "a2441b8bdd88c782"}],
+            "browser": {
+                "webdriver": False,
+                "timezone": "Asia/Shanghai",
+                "language": "zh-CN",
+                "client_hints": {"platform_version": "19.0.0"},
+                "screen": {"width": 1920, "height": 1080, "dpr": 1},
+                "webgl": {"renderer": "ANGLE (NVIDIA GeForce RTX 3050)"},
+            },
+        }
+
+        headline = flow._turnstile_diagnostic_headline(summary)
+
+        self.assertIn("code=600010", headline)
+        self.assertIn("webdriver=False", headline)
+        self.assertIn("platformVersion=19.0.0", headline)
+        self.assertIn("screen=1920x1080@1", headline)
+        self.assertIn("RTX 3050", headline)
+
     async def asyncTearDown(self):
         await flow.close_all_sessions()
 
