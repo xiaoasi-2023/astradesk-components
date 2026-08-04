@@ -118,7 +118,15 @@ def _normalize_browser_mode(mode=None):
     return "hidden"
 
 
-def browser_kwargs(prefix: str, proxy: str = None, mode: str = None) -> dict:
+def browser_kwargs(
+    prefix: str,
+    proxy: str = None,
+    mode: str = None,
+    *,
+    fingerprint_seed: int | None = None,
+    locale: str | None = None,
+    timezone: str | None = None,
+) -> dict:
     """Browser-trust levers, env-configurable per solver.
 
     prefix is TURNSTILE | RECAPTCHA | HCAPTCHA | XAI. Turnstile defaults
@@ -156,6 +164,13 @@ def browser_kwargs(prefix: str, proxy: str = None, mode: str = None) -> dict:
             "--disable-webgpu",
             "--disable-features=WebGPU,WebGPUService,Vulkan",
         ])
+    if fingerprint_seed is not None:
+        seed = int(fingerprint_seed)
+        if seed < 10000 or seed > 99999:
+            raise ValueError("fingerprint_seed must be between 10000 and 99999")
+        # 用户参数在 Cloak 默认参数之后合并，同名 flag 以最后一个为准。
+        # 这会固定 CPU、内存、GPU 等源码级画像，而不是只覆盖 navigator。
+        args.append(f"--fingerprint={seed}")
     if not headless and hide_window:
         args.extend(["--window-position=-32000,-32000", "--window-size=1280,900"])
         kw["_suppress_maximize"] = True
@@ -166,6 +181,10 @@ def browser_kwargs(prefix: str, proxy: str = None, mode: str = None) -> dict:
         kw["proxy"] = _playwright_proxy_url(configured_proxy)
     if configured_proxy and os.getenv(f"{prefix}_GEOIP") == "1":
         kw["geoip"] = True
+    if str(locale or "").strip():
+        kw["locale"] = str(locale).strip()
+    if str(timezone or "").strip():
+        kw["timezone"] = str(timezone).strip()
     return kw
 
 

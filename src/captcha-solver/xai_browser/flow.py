@@ -160,6 +160,9 @@ async def start_session(
     proxy: str = "",
     timeout_s: float = 120,
     browser_mode: str = "",
+    locale: str = "",
+    timezone: str = "",
+    fingerprint_seed: int | None = None,
 ) -> dict[str, Any]:
     import cloakbrowser
 
@@ -167,7 +170,14 @@ async def start_session(
     safe_signup_url = _allowed_url(signup_url, stage="browser_start")
     # browser_mode: visible | hidden | headless（AstraDesk 注册页「浏览器」下拉）。
     # 空串时 browser_kwargs 仍读 XAI_HEADLESS / XAI_HIDE_WINDOW 环境变量。
-    kwargs = browser_kwargs("XAI", proxy or None, mode=browser_mode or None)
+    kwargs = browser_kwargs(
+        "XAI",
+        proxy or None,
+        mode=browser_mode or None,
+        fingerprint_seed=fingerprint_seed,
+        locale=locale or None,
+        timezone=timezone or None,
+    )
     browser = await cloakbrowser.launch_async(**kwargs)
     try:
         page = await browser.new_page()
@@ -188,10 +198,42 @@ async def start_session(
         )
         async with _sessions_lock:
             _sessions[session_id] = current
-        return {"ok": True, "session_id": session_id, "url": page.url}
+        fingerprint = await _browser_fingerprint_summary(page)
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "url": page.url,
+            "fingerprint": fingerprint,
+        }
     except Exception:
         await browser.close()
         raise
+
+
+async def _browser_fingerprint_summary(page: Any) -> dict[str, Any]:
+    """读取 Cloak 实际生效画像，供主程序开发日志核对跨层一致性。"""
+    try:
+        result = await page.evaluate(
+            r"""() => {
+                const ua = String(navigator.userAgent || '');
+                const match = /Chrome\/(\d+)/.exec(ua);
+                const brands = navigator.userAgentData?.brands || [];
+                const chromeBrand = brands.find(item => item.brand === 'Google Chrome');
+                return {
+                    chrome_major: match ? match[1] : '',
+                    client_hint_chrome_major: String(chromeBrand?.version || ''),
+                    language: String(navigator.language || ''),
+                    timezone: String(Intl.DateTimeFormat().resolvedOptions().timeZone || ''),
+                    hardware_concurrency: Number(navigator.hardwareConcurrency || 0),
+                    device_memory: Number(navigator.deviceMemory || 0),
+                    screen: `${screen.width}x${screen.height}@${window.devicePixelRatio || 1}`,
+                };
+            }"""
+        )
+        return dict(result or {})
+    except Exception:
+        # 摘要只用于诊断，读取失败不能阻断注册主流程。
+        return {}
 
 
 async def _pause(page: Any, milliseconds: int) -> None:

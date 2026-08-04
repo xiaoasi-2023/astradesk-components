@@ -244,6 +244,10 @@ class XaiSessionStartRequest(BaseModel):
         None,
         description="visible|hidden|headless; overrides XAI_HEADLESS / XAI_HIDE_WINDOW for this session",
     )
+    # Grok 主程序为每个小任务生成一次，浏览器注册和后续 OAuth 全程复用。
+    locale: Optional[str] = None
+    timezone: Optional[str] = None
+    fingerprint_seed: Optional[int] = Field(None, ge=10000, le=99999)
 
 
 class XaiSessionEmailRequest(BaseModel):
@@ -395,7 +399,9 @@ def _xai_http_error(error: Exception) -> HTTPException:
         if error.retryable:
             status = 503
         return HTTPException(status, detail=str(error))
-    return HTTPException(500, detail=f"xAI browser flow failed: {type(error).__name__}")
+    message = str(error).strip()
+    suffix = f": {message[:300]}" if message else ""
+    return HTTPException(500, detail=f"xAI browser flow failed: {type(error).__name__}{suffix}")
 
 
 @app.post("/xai/session/start", dependencies=[Depends(_bearer)], tags=["solve"])
@@ -409,6 +415,9 @@ async def xai_session_start(req: XaiSessionStartRequest):
             proxy=req.proxy or "",
             timeout_s=req.timeout_s,
             browser_mode=req.browser_mode or "",
+            locale=req.locale or "",
+            timezone=req.timezone or "",
+            fingerprint_seed=req.fingerprint_seed,
         )
     except Exception as error:
         raise _xai_http_error(error) from error

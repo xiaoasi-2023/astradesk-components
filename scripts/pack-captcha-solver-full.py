@@ -9,7 +9,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-VERSION = "1.2.4-portable"
+VERSION = "1.2.5-portable"
 NAME = f"captcha-solver-win-x64-{VERSION}"
 PYTHON_VERSION = "3.13.12"
 PYTHON_EMBED_URL = (

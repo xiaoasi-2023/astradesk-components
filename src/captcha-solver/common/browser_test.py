@@ -130,6 +130,24 @@ class BrowserKwargsTest(unittest.TestCase):
 
         self.assertNotIn("geoip", kwargs)
 
+    def test_attempt_fingerprint_uses_native_cloak_parameters(self):
+        kwargs = browser_kwargs(
+            "XAI",
+            mode="hidden",
+            fingerprint_seed=12345,
+            locale="en-US",
+            timezone="America/Los_Angeles",
+        )
+
+        self.assertIn("--fingerprint=12345", kwargs["args"])
+        self.assertFalse(any(arg.startswith("--user-agent=") for arg in kwargs["args"]))
+        self.assertEqual(kwargs["locale"], "en-US")
+        self.assertEqual(kwargs["timezone"], "America/Los_Angeles")
+
+    def test_attempt_fingerprint_rejects_invalid_seed(self):
+        with self.assertRaises(ValueError):
+            browser_kwargs("XAI", fingerprint_seed=7)
+
 
 if __name__ == "__main__":
     unittest.main()
