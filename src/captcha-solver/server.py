@@ -68,6 +68,7 @@ app = FastAPI(
 _bearer = HTTPBearer(auto_error=False, description="Bearer token (required on the public "
                      "domain; enforced by the reverse proxy). Ignored for local calls.")
 SUPPORTED = ["turnstile", "recaptcha", "hcaptcha", "cloudflare", "awswaf", "botguard", "datadome", "perimeterx"]
+DEDICATED_SUPPORTED = ["awsams"]
 # Page-level solvers that harvest a cookie/token from the live page (no sitekey needed).
 _PAGE_LEVEL = ("cloudflare", "awswaf", "botguard", "datadome", "perimeterx")
 # Solvers that supply their own canonical URL (caller need not pass `url`).
@@ -90,7 +91,7 @@ def _is_solved(result: dict) -> bool:
     variants via `verify_success`, page-level cookie solvers via `success`/`cf_clearance`;
     a truthy value in ANY of these = solved.
     """
-    return bool(result.get("token") or result.get("cf_clearance")
+    return bool(result.get("token") or result.get("accessCode") or result.get("cf_clearance")
                 or result.get("verify_success") or result.get("success"))
 
 
@@ -98,7 +99,7 @@ def _log_solve(type_: str, sitekey: Optional[str], url: str, result: dict):
     """Push a solve event to the ring buffer."""
     sitekey = sitekey or ""  # cloudflare has no sitekey
     solved = _is_solved(result)
-    _solve_log.appendleft({
+    event = {
         "type": type_,
         "sitekey": sitekey[:12] + ("..." if len(sitekey) > 12 else ""),
         "url": url[:60] + ("..." if len(url) > 60 else ""),
@@ -115,7 +116,19 @@ def _log_solve(type_: str, sitekey: Optional[str], url: str, result: dict):
         "widget_rebuilt": result.get("widget_rebuilt"),
         "timestamp": time.time(),
         "success": solved and not result.get("error"),
-    })
+    }
+    submit = result.get("passwordSubmitResult")
+    if isinstance(submit, dict):
+        data = submit.get("data") if isinstance(submit.get("data"), dict) else {}
+        message = data.get("message") if isinstance(data.get("message"), dict) else {}
+        redirect = data.get("redirect") if isinstance(data.get("redirect"), dict) else {}
+        event.update({
+            "password_submitted": bool(result.get("passwordSubmitted")),
+            "password_status": submit.get("status"),
+            "password_error_code": message.get("errorCode"),
+            "password_redirect": bool(redirect.get("url")),
+        })
+    _solve_log.appendleft(event)
 
 
 def _assert_public_url(raw: str, field: str):
@@ -232,6 +245,24 @@ class SolveRequest(BaseModel):
 
     # perimeterx-only (HUMAN/PerimeterX 'Press & Hold')
     render_flow: Optional[str] = Field(None, description="perimeterx: named site trigger that makes the gate render when it doesn't show on plain load (default 'outlook_signup'). Throwaway navigation only — NOT account creation. Pass null with a `url` for deployments whose gate renders on goto(). Harvests the _px3 clearance cookie (bound to _pxvid+IP+UA; replay under the same proxy+UA within TTL).")
+
+
+class AMSSolveRequest(BaseModel):
+    page_url: str = Field(..., description="Signin password page URL for the same workflow session.")
+    captcha_token: str = Field(..., description="AMS redemption token returned by the execute API.")
+    captcha_cdn: str = Field(..., description="AMS client CDN URL returned by the execute API.")
+    captcha_ces: Optional[str] = None
+    cookies: Optional[list[dict[str, Any]]] = Field(None, description="Cookies from the same workflow session.")
+    proxy: Optional[str] = None
+    user_agent: Optional[str] = None
+    timeout_s: int = Field(300, ge=15, le=600)
+    browser_mode: Optional[str] = Field("visible", description="visible | hidden | headless")
+    show_challenge_on_load: bool = True
+    submit_password: bool = False
+    password_payload: Optional[dict[str, Any]] = None
+    password_api_url: Optional[str] = None
+    password_headers: Optional[dict[str, str]] = None
+    password_referer: Optional[str] = None
 
 
 class XaiSessionStartRequest(BaseModel):
@@ -371,6 +402,9 @@ _SOLVE_ERROR_RESPONSES = {
 class HealthResponse(BaseModel):
     status: str = Field(examples=["ok"])
     supported_types: list[str] = Field(examples=[["turnstile", "recaptcha", "hcaptcha"]])
+    private_targets: bool = Field(
+        description="Whether private/loopback targets are permitted for local browser flows."
+    )
 
 
 class StatusResponse(BaseModel):
@@ -388,7 +422,11 @@ class LogsResponse(BaseModel):
          summary="Liveness + supported types (public, no auth)")
 async def health():
     """Public liveness probe. Lists the captcha types this service can solve."""
-    return {"status": "ok", "supported_types": SUPPORTED}
+    return {
+        "status": "ok",
+        "supported_types": SUPPORTED + DEDICATED_SUPPORTED,
+        "private_targets": _ALLOW_PRIVATE,
+    }
 
 
 def _xai_http_error(error: Exception) -> HTTPException:
@@ -402,6 +440,49 @@ def _xai_http_error(error: Exception) -> HTTPException:
     message = str(error).strip()
     suffix = f": {message[:300]}" if message else ""
     return HTTPException(500, detail=f"xAI browser flow failed: {type(error).__name__}{suffix}")
+
+
+@app.post("/kiro/ams/solve", dependencies=[Depends(_bearer)], tags=["solve"])
+async def kiro_ams_solve(req: AMSSolveRequest):
+    """Run the official AWS AMS client and return its accessCode."""
+    _assert_public_url(req.page_url, "page_url")
+    _assert_public_url(req.captcha_cdn, "captcha_cdn")
+    if req.submit_password:
+        if not req.password_api_url or not req.password_payload:
+            raise HTTPException(400, "password_api_url and password_payload are required when submit_password=true")
+        _assert_public_url(req.password_api_url, "password_api_url")
+    from ams.solve import solve_ams
+
+    try:
+        result = await solve_ams(
+            page_url=req.page_url,
+            captcha_token=req.captcha_token,
+            captcha_cdn=req.captcha_cdn,
+            captcha_ces=req.captcha_ces,
+            cookies=req.cookies,
+            proxy=req.proxy,
+            user_agent=req.user_agent,
+            timeout_s=req.timeout_s,
+            browser_mode=req.browser_mode,
+            show_challenge_on_load=req.show_challenge_on_load,
+            submit_password=req.submit_password,
+            password_payload=req.password_payload,
+            password_api_url=req.password_api_url,
+            password_headers=req.password_headers,
+            password_referer=req.password_referer,
+        )
+    except Exception as error:
+        result = {"solved": False, "error": f"AMS browser exception: {type(error).__name__}: {error}"}
+    state = result.get("ams_state") if isinstance(result.get("ams_state"), dict) else {}
+    result.setdefault("phase", state.get("phase"))
+    result.setdefault("clicks", state.get("trusted_click_count", state.get("click_count")))
+    result.setdefault("widget_frames", state.get("iframe_count"))
+    result.setdefault("widget_visible", bool(
+        state.get("visible_button_count") or state.get("iframe_count")
+    ))
+    result["type"] = "awsams"
+    _log_solve("awsams", "", req.page_url, result)
+    return result
 
 
 @app.post("/xai/session/start", dependencies=[Depends(_bearer)], tags=["solve"])
@@ -733,7 +814,7 @@ async def get_logs(lines: int = Query(50, ge=1, le=200, description="How many re
 async def solver_status():
     """Per-type online status and the list of in-flight solve tasks."""
     return {
-        "services": {t: "online" for t in SUPPORTED},
+        "services": {t: "online" for t in SUPPORTED + DEDICATED_SUPPORTED},
         "current": list(_solve_current.values()),
     }
 
