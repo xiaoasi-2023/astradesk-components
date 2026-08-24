@@ -7,6 +7,8 @@ hosts that official client and returns the accessCode to the caller; it does
 not submit the registration/password request.
 """
 import asyncio
+import errno
+import random
 import re
 import time
 from typing import Any
@@ -19,6 +21,34 @@ from common.browser import browser_kwargs
 _AMS_SHELL = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Security check</title></head><body><div id="main-container" class="awsui"></div></body></html>"""
+
+_AMS_BROWSER_SLOT = asyncio.Semaphore(1)
+
+
+class AMSStageError(RuntimeError):
+    """Preserve the failing browser phase without exposing challenge values."""
+
+    def __init__(self, stage: str, error: Exception):
+        self.stage = stage
+        super().__init__(f"{stage}: {type(error).__name__}: {error}")
+
+
+async def _await_stage(stage: str, awaitable):
+    try:
+        return await awaitable
+    except Exception as error:
+        raise AMSStageError(stage, error) from error
+
+
+async def _launch_browser(kwargs: dict):
+    """Retry only the transient Windows Playwright driver EINVAL once."""
+    for attempt in range(2):
+        try:
+            return await cloakbrowser.launch_async(**kwargs)
+        except OSError as error:
+            if error.errno != errno.EINVAL or attempt > 0:
+                raise
+            await asyncio.sleep(random.uniform(0.3, 0.5))
 
 
 def _restore_cookies(cookies: list | None, page_url: str) -> list[dict]:
@@ -337,8 +367,37 @@ async def solve_ams(
         args.append(f"--user-agent={user_agent}")
         kwargs["args"] = args
     started = time.monotonic()
-    async with await cloakbrowser.launch_async(**kwargs) as browser:
-        page = await browser.new_page()
+    async with _AMS_BROWSER_SLOT:
+        browser = await _await_stage("browser_launch", _launch_browser(kwargs))
+        async with browser:
+            return await _solve_in_browser(
+                browser=browser,
+                page_url=page_url,
+                captcha_token=captcha_token,
+                captcha_cdn=captcha_cdn,
+                cookies=cookies,
+                timeout_s=timeout_s,
+                browser_mode=browser_mode,
+                show_challenge_on_load=show_challenge_on_load,
+                submit_password=submit_password,
+                password_payload=password_payload,
+                password_api_url=password_api_url,
+                password_headers=password_headers,
+                password_referer=password_referer,
+                locale=locale,
+                started=started,
+            )
+
+
+async def _solve_in_browser(
+    *, browser, page_url: str, captcha_token: str, captcha_cdn: str,
+    cookies: list | None, timeout_s: int, browser_mode: str | None,
+    show_challenge_on_load: bool, submit_password: bool,
+    password_payload: dict | None, password_api_url: str | None,
+    password_headers: dict[str, str] | None, password_referer: str | None,
+    locale: str, started: float,
+) -> dict:
+        page = await _await_stage("page_create", browser.new_page())
         bridge_state: dict[str, Any] = {
             "accessCode": "",
             "error": "",
@@ -380,13 +439,19 @@ async def solve_ams(
                 ))
             restored = _restore_cookies(cookies, page_url)
             if restored:
-                await page.context.add_cookies(restored)
-            await _install_document_route(page, page_url)
-            await page.goto(page_url, wait_until="domcontentloaded", timeout=45_000)
-            await _install_client(
-                page, captcha_token, captcha_cdn, locale, show_challenge_on_load
+                await _await_stage("cookie_restore", page.context.add_cookies(restored))
+            await _await_stage("document_route", _install_document_route(page, page_url))
+            await _await_stage(
+                "page_navigation",
+                page.goto(page_url, wait_until="domcontentloaded", timeout=45_000),
             )
-            await _start_challenge(page)
+            await _await_stage(
+                "client_install",
+                _install_client(
+                    page, captcha_token, captcha_cdn, locale, show_challenge_on_load
+                ),
+            )
+            await _await_stage("challenge_start", _start_challenge(page))
             visible_mode = (browser_mode or "hidden").lower() == "visible"
             if visible_mode:
                 try:
@@ -445,6 +510,8 @@ async def solve_ams(
                         "solved": True,
                         "accessCode": access_code,
                         "method": "official-ams-client",
+                        "phase": "challenge_completed",
+                        "ams_state": _public_state(state),
                         "elapsed": round(time.monotonic() - started, 1),
                     }
                     if submit_password:

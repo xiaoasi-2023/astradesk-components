@@ -472,7 +472,12 @@ async def kiro_ams_solve(req: AMSSolveRequest):
             password_referer=req.password_referer,
         )
     except Exception as error:
-        result = {"solved": False, "error": f"AMS browser exception: {type(error).__name__}: {error}"}
+        log.exception("AWS AMS browser flow failed at phase=%s", getattr(error, "stage", "browser_exception"))
+        result = {
+            "solved": False,
+            "error": f"AMS browser exception: {type(error).__name__}: {error}",
+            "phase": str(getattr(error, "stage", "browser_exception")),
+        }
     state = result.get("ams_state") if isinstance(result.get("ams_state"), dict) else {}
     result.setdefault("phase", state.get("phase"))
     result.setdefault("clicks", state.get("trusted_click_count", state.get("click_count")))
