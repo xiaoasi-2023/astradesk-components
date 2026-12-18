@@ -124,6 +124,66 @@ class FakeBrowser:
 
 
 class KiroBrowserFlowTest(unittest.IsolatedAsyncioTestCase):
+    async def test_load_diagnostics_are_bounded_and_redacted(self):
+        page = FakePage()
+        page.main_frame = object()
+        current = await self._add_session(page)
+        flow._attach_load_diagnostics(current)
+
+        def emit(event, value):
+            for callback in page.handlers[event]:
+                callback(value)
+
+        request = SimpleNamespace(resource_type="document", frame=page.main_frame,
+                                  is_navigation_request=lambda: True, url="https://secret.test/TOKEN")
+        emit("response", SimpleNamespace(request=request, status=200))
+        self.assertEqual(current.document_status, 200)
+        child = SimpleNamespace(resource_type="document", frame=object(), is_navigation_request=lambda: True)
+        emit("response", SimpleNamespace(request=child, status=403))
+        self.assertEqual(current.document_status, 200)
+        emit("requestfailed", SimpleNamespace(resource_type="script", failure="net::ERR_CONNECTION_RESET"))
+        emit("requestfailed", SimpleNamespace(resource_type="script", failure="secret TOKEN"))
+        emit("requestfailed", SimpleNamespace(resource_type="image", failure="net::ERR_FAILED"))
+        emit("response", SimpleNamespace(request=SimpleNamespace(resource_type="script"), status=503))
+        emit("pageerror", SimpleNamespace(name="TypeError", message="secret TOKEN"))
+        emit("pageerror", SimpleNamespace(name="secret TOKEN"))
+        emit("console", SimpleNamespace(type="error", text="secret TOKEN"))
+        emit("console", SimpleNamespace(type="log", text="secret TOKEN"))
+        self.assertEqual(current.console_errors, 1)
+        self.assertEqual(current.page_errors, 2)
+        self.assertEqual(len(current.load_events), 6)
+        self.assertEqual(current.load_events[1]["code"], "ERR_CONNECTION_RESET")
+        self.assertEqual(current.load_events[2]["code"], "other")
+        self.assertNotIn("secret", repr(current.load_events))
+        for _ in range(25):
+            emit("pageerror", SimpleNamespace(name="Error"))
+        self.assertEqual(len(current.load_events), 16)
+        current.console_errors = current.page_errors = 10000
+        emit("console", SimpleNamespace(type="error"))
+        emit("pageerror", SimpleNamespace(name="Error"))
+        self.assertEqual(current.console_errors, 10000)
+        self.assertEqual(current.page_errors, 10000)
+        emit("response", object())
+        emit("requestfailed", object())
+
+    async def test_load_diagnostics_attached_before_navigation(self):
+        page = FakePage()
+        browser = FakeBrowser(page)
+
+        async def navigate(*_args, **_kwargs):
+            for name in ("response", "requestfailed", "pageerror", "console"):
+                self.assertIn(name, page.handlers)
+            page.handlers["pageerror"][0](SimpleNamespace(name="SyntaxError"))
+
+        page.goto = navigate
+        with (
+            patch.dict(sys.modules, {"cloakbrowser": SimpleNamespace(launch_async=AsyncMock(return_value=browser))}),
+            patch("kiro_browser.flow.browser_kwargs", return_value={}),
+        ):
+            result = await flow.start_session(verification_url="https://view.awsapps.com/start/#/device")
+        current = flow._sessions[result["session_id"]]
+        self.assertEqual(current.page_errors, 1)
+
     async def asyncTearDown(self):
         await flow.close_all_sessions()
 
@@ -522,6 +582,27 @@ class KiroBrowserFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("current=unknown", str(raised.exception))
         self.assertNotIn("private", str(raised.exception))
         self.assertNotIn("Secret Name", str(raised.exception))
+        self.assertTrue(raised.exception.input_not_started)
+
+    async def test_post_submit_timeout_never_claims_input_not_started(self):
+        page = FakePage("https://us-east-1.signin.aws/platform/d/login")
+        field = FakeElement()
+        page.selectors["input[type='email']"] = [field]
+        page.selectors["button[data-testid='test-primary-button']"] = [FakeElement()]
+        await self._add_session(page)
+        with self.assertRaises(flow.KiroBrowserFlowError) as raised:
+            await flow.submit_email("kiro-test", "person@example.com", timeout_s=0.1)
+        self.assertFalse(raised.exception.input_not_started)
+        self.assertEqual(field.filled, ["person@example.com"])
+
+    async def test_snapshot_diagnostics_only_include_counts_and_readiness(self):
+        page = FakePage()
+        current = await self._add_session(page)
+        page.evaluate = AsyncMock(return_value={"document_ready": "complete", "body_text_length": 0,
+            "visible_inputs": 0, "visible_buttons": 0, "secret": "private", "body": "private"})
+        result = await flow._snapshot(current)
+        self.assertEqual(result["page_diagnostics"], {"document_ready": "complete", "body_text_length": 0,
+            "visible_inputs": 0, "visible_buttons": 0})
 
     async def test_close_removes_only_requested_session(self):
         first = await self._add_session(FakePage())

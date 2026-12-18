@@ -38,10 +38,11 @@ _log = logging.getLogger(__name__)
 
 
 class KiroBrowserFlowError(RuntimeError):
-    def __init__(self, message: str, *, stage: str, retryable: bool = False):
+    def __init__(self, message: str, *, stage: str, retryable: bool = False, input_not_started: bool = False):
         super().__init__(message)
         self.stage = str(stage or "browser")
         self.retryable = bool(retryable)
+        self.input_not_started = bool(input_not_started)
 
 
 @dataclass
@@ -54,6 +55,10 @@ class BrowserSession:
     created_at: float = field(default_factory=time.monotonic)
     touched_at: float = field(default_factory=time.monotonic)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    load_events: list[dict[str, Any]] = field(default_factory=list)
+    document_status: int = 0
+    console_errors: int = 0
+    page_errors: int = 0
 
     async def close(self) -> None:
         with contextlib.suppress(Exception):
@@ -62,6 +67,59 @@ class BrowserSession:
 
 _sessions: dict[str, BrowserSession] = {}
 _sessions_lock = asyncio.Lock()
+
+
+def _attach_load_diagnostics(current: BrowserSession) -> None:
+    # Keep only bounded, classified metadata. Never store URLs, request bodies,
+    # headers, console text, exception messages, or stack traces.
+    def record(event: dict[str, Any]) -> None:
+        current.load_events.append(event)
+        del current.load_events[:-16]
+
+    def resource_kind(request: Any) -> str:
+        kind = str(getattr(request, "resource_type", ""))
+        return kind if kind in {"document", "script"} else ""
+
+    def on_response(response: Any) -> None:
+        with contextlib.suppress(Exception):
+            kind = resource_kind(response.request)
+            status = int(response.status)
+            if not kind or not 100 <= status <= 599:
+                return
+            if kind == "document" and response.request.is_navigation_request() and response.request.frame == current.page.main_frame:
+                current.document_status = status
+            if status >= 400:
+                record({"event": "http_error", "resource": kind, "status": status})
+
+    def on_request_failed(request: Any) -> None:
+        with contextlib.suppress(Exception):
+            kind = resource_kind(request)
+            if not kind:
+                return
+            failure = str(request.failure or "")
+            known = ("ERR_TIMED_OUT", "ERR_CONNECTION_TIMED_OUT", "ERR_NAME_NOT_RESOLVED",
+                     "ERR_PROXY_CONNECTION_FAILED", "ERR_TUNNEL_CONNECTION_FAILED",
+                     "ERR_CONNECTION_RESET", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_REFUSED",
+                     "ERR_CERT_AUTHORITY_INVALID", "ERR_CERT_DATE_INVALID", "ERR_SSL_PROTOCOL_ERROR",
+                     "ERR_ABORTED", "ERR_BLOCKED_BY_CLIENT", "ERR_FAILED")
+            code = next((code for code in known if failure == "net::" + code), "other")
+            record({"event": "request_failed", "resource": kind, "code": code})
+
+    def on_page_error(error: Any) -> None:
+        current.page_errors = min(current.page_errors + 1, 10000)
+        name = str(getattr(error, "name", ""))
+        if name not in {"TypeError", "ReferenceError", "SyntaxError", "RangeError", "Error"}:
+            name = "other"
+        record({"event": "javascript_error", "code": name})
+
+    def on_console(message: Any) -> None:
+        if getattr(message, "type", "") == "error":
+            current.console_errors = min(current.console_errors + 1, 10000)
+
+    current.page.on("response", on_response)
+    current.page.on("requestfailed", on_request_failed)
+    current.page.on("pageerror", on_page_error)
+    current.page.on("console", on_console)
 
 
 def _allowed_navigation_url(value: object, *, stage: str) -> str:
@@ -166,6 +224,7 @@ async def _wait_first_visible(
                 f"Kiro {stage} input is not visible; current={current}",
                 stage=stage,
                 retryable=True,
+                input_not_started=True,
             )
         await asyncio.sleep(0.2)
 
@@ -347,12 +406,33 @@ async def _snapshot(current: BrowserSession) -> dict[str, Any]:
     title = ""
     with contextlib.suppress(Exception):
         title = str(await current.page.title() or "")[:160]
+    diagnostics = {}
+    with contextlib.suppress(Exception):
+        raw = await current.page.evaluate("""() => {
+            const visible = e => e.getClientRects().length > 0 &&
+                getComputedStyle(e).visibility !== 'hidden';
+            return {document_ready: document.readyState,
+                body_text_length: (document.body?.innerText || '').length,
+                visible_inputs: [...document.querySelectorAll('input')].filter(visible).length,
+                visible_buttons: [...document.querySelectorAll('button,input[type=submit]')].filter(visible).length};
+        }""")
+        if isinstance(raw, dict) and raw.get("document_ready") in {"loading", "interactive", "complete"}:
+            diagnostics["document_ready"] = raw["document_ready"]
+            for key in ("body_text_length", "visible_inputs", "visible_buttons"):
+                value = raw.get(key)
+                if type(value) is int and 0 <= value <= 10_000_000:
+                    diagnostics[key] = value
     return {
         "ok": current.stage != "error",
         "session_id": current.session_id,
         "stage": current.stage,
         "url": _redacted_url(getattr(current.page, "url", "")),
         "title": title,
+        "page_diagnostics": diagnostics,
+        "load_diagnostics": {"document_status": current.document_status,
+                             "console_errors": current.console_errors,
+                             "page_errors": current.page_errors,
+                             "events": list(current.load_events)},
         "engine": "cloakbrowser",
         "session_reuse": True,
         "telemetry_source": "cloakbrowser_page_native",
@@ -416,13 +496,14 @@ async def start_session(
     browser = await cloakbrowser.launch_async(**kwargs)
     try:
         page = await browser.new_page()
+        session_id = f"kiro-{uuid.uuid4().hex}"
+        current = BrowserSession(session_id=session_id, browser=browser, page=page, entry_url=target)
+        _attach_load_diagnostics(current)
         await page.goto(
             target,
             wait_until="domcontentloaded",
             timeout=max(15_000, min(180_000, int(timeout_s * 1000))),
         )
-        session_id = f"kiro-{uuid.uuid4().hex}"
-        current = BrowserSession(session_id=session_id, browser=browser, page=page, entry_url=target)
         async with _sessions_lock:
             _sessions[session_id] = current
         result = await _snapshot(current)

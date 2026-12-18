@@ -69,7 +69,8 @@ def _http_error(error: Exception) -> HTTPException:
         status = 404 if error.stage == "browser_session" else 409
         return HTTPException(
             status,
-            detail={"error": str(error), "stage": error.stage, "retryable": error.retryable},
+            detail={"error": str(error), "stage": error.stage, "retryable": error.retryable,
+                    "input_not_started": error.input_not_started},
         )
     return HTTPException(500, "Kiro browser flow failed")
 

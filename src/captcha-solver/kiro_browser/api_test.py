@@ -45,6 +45,13 @@ class KiroBrowserAPITest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 409)
         self.assertEqual(raised.exception.detail["stage"], "signin_email")
         self.assertTrue(raised.exception.detail["retryable"])
+        self.assertFalse(raised.exception.detail["input_not_started"])
+
+    def test_input_evidence_is_explicit(self):
+        from kiro_browser.api import _http_error
+        from kiro_browser.flow import KiroBrowserFlowError
+        error = _http_error(KiroBrowserFlowError("waiting", stage="signin_email", retryable=True, input_not_started=True))
+        self.assertTrue(error.detail["input_not_started"])
 
     def test_openapi_exposes_complete_isolated_contract(self):
         app = FastAPI()
