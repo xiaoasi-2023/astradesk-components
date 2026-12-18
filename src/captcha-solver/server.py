@@ -265,6 +265,57 @@ class AMSSolveRequest(BaseModel):
     password_referer: Optional[str] = None
 
 
+class AMSPasswordSubmitRequest(BaseModel):
+    page_url: str = Field(..., description="Signin page URL used to establish browser origin.")
+    execute_url: str = Field(..., description="Same-origin executeStep endpoint.")
+    execute_payload: dict[str, Any] = Field(
+        ..., description="Complete final executeStep JSON constructed by the caller."
+    )
+    cookies: Optional[list[dict[str, Any]]] = Field(
+        None, description="Cookies from the same workflow session. Values are never returned or logged."
+    )
+    proxy: Optional[str] = None
+    user_agent: Optional[str] = None
+    headers: Optional[dict[str, str]] = None
+    referer: Optional[str] = None
+    timeout_s: int = Field(45, ge=15, le=120)
+    browser_mode: Optional[str] = Field("hidden", description="visible | hidden | headless")
+    model_config = {"extra": "forbid"}
+
+
+class AMSPasswordCompletion(BaseModel):
+    workflowStateHandle: str
+    state: str
+    workflowResultHandle: str
+
+
+class AMSPasswordCookie(BaseModel):
+    name: str
+    value: str
+    domain: str
+    path: str
+    expires: float
+    httpOnly: bool
+    secure: bool
+    sameSite: str
+    model_config = {"extra": "forbid"}
+
+
+class AMSPasswordSubmitResponse(BaseModel):
+    attempted: bool
+    status: int
+    ok: bool
+    redirect: bool
+    requestId: str
+    errorCode: str
+    responseShape: dict[str, Any]
+    completion: Optional[AMSPasswordCompletion] = None
+    cookies: Optional[list[AMSPasswordCookie]] = None
+    elapsed: float = 0
+    phase: Optional[str] = None
+    error: Optional[str] = None
+
+
 class XaiSessionStartRequest(BaseModel):
     signup_url: str = "https://accounts.x.ai/sign-up?redirect=grok-com"
     proxy: Optional[str] = None
@@ -488,6 +539,76 @@ async def kiro_ams_solve(req: AMSSolveRequest):
     result["type"] = "awsams"
     _log_solve("awsams", "", req.page_url, result)
     return result
+
+
+def _url_origin(raw: str) -> tuple[str, str, int]:
+    parsed = urlparse(raw)
+    default_port = 443 if parsed.scheme.lower() == "https" else 80
+    return parsed.scheme.lower(), str(parsed.hostname or "").lower(), parsed.port or default_port
+
+
+def _assert_same_origin(page_url: str, target_url: str, field: str) -> None:
+    try:
+        same = _url_origin(page_url) == _url_origin(target_url)
+    except ValueError as error:
+        raise HTTPException(400, f"{field}: invalid URL") from error
+    if not same:
+        raise HTTPException(400, f"{field}: must use the signin page origin")
+
+
+@app.post(
+    "/kiro/ams/password-submit",
+    response_model=AMSPasswordSubmitResponse,
+    dependencies=[Depends(_bearer)],
+    tags=["solve"],
+)
+async def kiro_ams_password_submit(req: AMSPasswordSubmitRequest):
+    """Submit a final executeStep payload in a restored same-origin browser session."""
+    started = time.monotonic()
+    _assert_public_url(req.page_url, "page_url")
+    _assert_public_url(req.execute_url, "execute_url")
+    _assert_same_origin(req.page_url, req.execute_url, "execute_url")
+    if not req.execute_payload:
+        raise HTTPException(400, "execute_payload is required")
+    if req.referer:
+        _assert_public_url(req.referer, "referer")
+        _assert_same_origin(req.page_url, req.referer, "referer")
+
+    from ams.solve import submit_password_diagnostic
+
+    try:
+        return await submit_password_diagnostic(
+            page_url=req.page_url,
+            api_url=req.execute_url,
+            payload=req.execute_payload,
+            cookies=req.cookies,
+            proxy=req.proxy,
+            user_agent=req.user_agent,
+            headers=req.headers,
+            referer=req.referer or req.page_url,
+            timeout_s=req.timeout_s,
+            browser_mode=req.browser_mode,
+        )
+    except Exception as error:
+        phase = str(getattr(error, "stage", "browser_exception"))[:80]
+        # Keep request values and exception messages out of service logs.
+        log.error(
+            "AMS password diagnostic failed phase=%s exception_type=%s",
+            phase,
+            type(error).__name__,
+        )
+        return {
+            "attempted": False,
+            "status": 0,
+            "ok": False,
+            "redirect": False,
+            "requestId": "",
+            "errorCode": "",
+            "responseShape": {"type": "unavailable"},
+            "elapsed": round(time.monotonic() - started, 3),
+            "phase": phase,
+            "error": type(error).__name__,
+        }
 
 
 @app.post("/xai/session/start", dependencies=[Depends(_bearer)], tags=["solve"])
@@ -822,6 +943,11 @@ async def solver_status():
         "services": {t: "online" for t in SUPPORTED + DEDICATED_SUPPORTED},
         "current": list(_solve_current.values()),
     }
+
+
+from kiro_browser.api import register_kiro_browser
+
+register_kiro_browser(app)
 
 
 if __name__ == "__main__":
