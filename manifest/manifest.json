@@ -1,18 +1,18 @@
 {
   "schema": 1,
-  "updatedAt": "2026-08-05",
+  "updatedAt": "2026-12-18",
   "publisher": "AstraDesk",
-  "notes": "Version 1.2.5 aligns every xAI browser session with the caller-provided Cloak fingerprint seed, locale, and timezone, and returns the effective browser fingerprint summary for diagnostics. It retains the 1.2.4 WebGPU/Vulkan protection, CloakBrowser 0.5.2, fixed CPython 3.13.12, and proxy GeoIP opt-in behavior.",
+  "notes": "Version 1.2.6 adds Kiro Browser session APIs, page-state handling, consent selection, and visible/hidden/headless window modes. Includes fixed portable Python runtime; no system Python required. Cloak browser binary is installed separately through component management.",
   "components": [
     {
       "id": "captcha-solver",
-      "name": "Grok \u6d4f\u89c8\u5668\u670d\u52a1",
+      "name": "Kiro / Grok Browser Service",
       "description": "\u672c\u673a captcha-solver\uff08cloakbrowser HTTP\uff0c\u9ed8\u8ba4 :8877\uff09\u3002\u81ea\u5e26\u56fa\u5b9a CPython 3.13.12\uff0c\u4e0d\u8bfb\u53d6\u7528\u6237\u7cfb\u7edf Python\u3002",
       "kind": "local-http-service",
       "platforms": [
         "windows-x64"
       ],
-      "version": "1.2.5-portable",
+      "version": "1.2.6-portable",
       "packageType": "portable",
       "installDir": "components/captcha-solver",
       "entry": {
@@ -26,9 +26,9 @@
         }
       },
       "artifact": {
-        "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.2.5/captcha-solver-win-x64-1.2.5-portable.zip",
-        "sha256": "224d39cc5b223406d1ccb3a557b198d957237145797ec03b021fd94b8ddcfc71",
-        "size": 67140312,
+        "url": "https://github.com/xiaoasi-2023/astradesk-components/releases/download/v1.2.6/captcha-solver-win-x64-1.2.6-portable.zip",
+        "sha256": "c68784ed94f5228bef6aad79f08c4434a08d4e0fe18931cf93c8866489d8a22c",
+        "size": 67178307,
         "format": "zip"
       },
       "integrity": {
